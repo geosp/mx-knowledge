@@ -3,7 +3,7 @@ title: Store and find imported knowledge
 status: draft
 created: 2026-12-08
 updated: 2026-12-08
-design_review: { status: changes-requested, rounds: 2, last: 2026-12-08 }
+design_review: { status: changes-requested, rounds: 3, last: 2026-12-08 }
 approved: null
 adr_review: null
 ---
@@ -12,9 +12,9 @@ adr_review: null
 
 ## Summary
 
-Establish the first working vertical slice of the knowledge engine: import directly supplied text and Markdown, store it durably, and find it again through a REST API — no external services, no generative LLM required.
+Establish the first working vertical slice of the knowledge engine: import directly supplied text and Markdown, store it durably, and find it again through a REST API — no external provider services and no generative LLM required.
 
-We stand up PostgreSQL (system of record) + a pluggable S3-compatible artifact store (default SeaweedFS), a modality-independent domain model, and a FastAPI REST API. Ingestion runs as durable Temporal workflows carrying only ids/refs; the actual work — persisting the artifact, recording an immutable content version, and indexing the text for full-text search — happens in activities. Knowledge bases stay isolated by a mandatory knowledge-base context in the data-access layer.
+We stand up PostgreSQL (system of record), a pluggable S3-compatible artifact store (default SeaweedFS), a modality-independent domain model, and a FastAPI REST API. Ingestion runs as durable Temporal workflows that carry only ids/refs; the API service first stages the incoming bytes with an idempotent content-addressed write, then activities register the artifact and record an immutable content version with its searchable chunks — the full-text index is a generated column written with each chunk, so there is no separate indexing step. Knowledge bases stay isolated by a mandatory knowledge-base context in the data-access layer.
 
 Why now: repository setup and reference research are done; this is the smallest build that proves the core loop (import → persist → retrieve with provenance) and the durable-processing spine every later phase reuses.
 
@@ -27,7 +27,7 @@ The engine is built over several plans, but its correctness rests on a spine (du
 ## What changes
 
 - New Python package `mx_knowledge` with `domain/`, `config.py`, `api/`, `persistence/`, `storage/`, `ingestion/`, `retrieval/`, `workflows/`, `activities/`.
-- PostgreSQL schema + Alembic migrations with full-text-search indexes (pgvector and the embeddings table are deferred to the retrieval plan).
+- PostgreSQL schema + Alembic migrations with full-text-search indexes (asyncpg driver, Apache-2.0, to keep the CI license gate green; pgvector and the embeddings table are deferred to the retrieval plan).
 - Pluggable object-store interface backed by SeaweedFS (default) and an in-memory fake.
 - FastAPI REST API: knowledge bases, ingestion jobs, knowledge items, chunks, search, health/ready.
 - Docker Compose dev stack: Postgres+pgvector, Temporal, SeaweedFS, API, workers.
@@ -54,7 +54,10 @@ The engine is built over several plans, but its correctness rests on a spine (du
 - **Provider adapter**: a thin client to an existing external service; never reimplements it.
 - **Effectively-once**: a repeated import does not create duplicate knowledge, enforced at our layer.
 - **External provider services**: existing services mx-knowledge consumes and never reimplements — ScanScribe (OCR), pandoc-mcp (document conversion), MixSearch (web search and extraction), MxWhisper (audio transcription).
-- **Delete path (deferred)**: this slice never removes artifacts, so it has no tombstones, sweep, or reconciliation; those arrive with the later deletion plan.
+- **Delete path (deferred)**: this slice never removes artifacts, so it has no tombstones, sweep, or reconciliation; those arrive with the deletion plan (below).
+- **Retrieval plan**: the later plan that adds pgvector + the embeddings table, vector and hybrid search over the fusion seam, and multilingual relevance fixtures — the first writer of embeddings, so provenance (`model`/`dimension`/`model_version`) is tested with it.
+- **Integration plan**: the later plan that consumes the four external provider services and builds the MCP client seam, a fake MCP server, the provider fakes, and the `idempotency_keys`/advisory-fencing machinery for their external side effects.
+- **Deletion plan**: the later plan that adds `DELETE` and tombstones, sweep, and object-store reconciliation — including cross-base ref-counting of the shared `sha256/<hex>` object keys.
 
 ## Requirements
 
@@ -93,14 +96,16 @@ Duplicate imports create no duplicate knowledge: `artifact` is unique on `(knowl
 
 ### R7 · Ingestion is durable and deterministic
 
-Ingestion runs as Temporal workflows whose inputs/outputs are ids and refs only (no content in workflow history, enforced by a history-size guard); all I/O is in activities.
-- **Given** a workflow retried or replayed, **when** it runs twice, **then** it produces the same persisted result (the content-addressed artifact write is idempotent).
+Ingestion runs as Temporal workflows whose inputs/outputs are ids and refs only (no content in workflow history, enforced by a history-size guard); all I/O is in activities, and retried DB writes are idempotent — a content-addressed artifact `put` and a chunk uniqueness key on `(content_version_id, start_offset)` (notes.md#d9).
+- **Given** a workflow retried or replayed, **when** it runs twice, **then** it produces the same persisted result.
+- **Given** an activity that committed a version's chunks and then crashed before acknowledgement, **when** a duplicate execution runs, **then** the version-plus-chunks write is re-applied idempotently (same keys, one transaction) with no duplicate chunks.
 
 ### R8 · Ingestion is cancellable and recovers from ambiguous failures
 
 An ingestion job can be cancelled, and an interrupted activity can be retried without corrupting previously persisted knowledge. Cancellation is a Temporal cancel (`WAIT_CANCELLATION_COMPLETED`); rows already committed stay as-is (stored, not ready) — no compensation this slice.
 - **Given** an activity killed mid-request, **when** it is retried, **then** no duplicate or half-written knowledge remains.
 - **Given** a running job is cancelled and the cancel lands, **when** it settles, **then** the job reaches `cancelled` and committed-but-not-ready rows remain queryable as not ready.
+- **Given** a workflow start that fails after the `ingestion_job` row was committed, **when** it settles, **then** the job is marked `failed` (never stranded in `queued`) and a retry with the same idempotency key re-attempts the start (notes.md#d3).
 
 ### R9 · Processing state is observable and partial readiness is explicit
 
@@ -135,8 +140,15 @@ The CI test job provides Postgres and SeaweedFS services and a pinned/cached Tem
 
 ### R15 · Lexical search returns verifiable evidence
 
-Full-text search over stored content returns bounded, stably-ordered results, each carrying its chunk text, knowledge-item and version ids, and its source span.
+Full-text search over stored content returns bounded, stably-ordered results, each carrying its chunk text, knowledge-item and version ids, and its source span. Only chunks of items whose ingestion job is `ready` are searchable, so a partially-ingested item never appears.
 - **Given** indexed content, **when** a term is searched with a result limit, **then** results are bounded, stably ordered, and each carries chunk text, ids, and its source span.
+- **Given** an item whose ingestion job is not yet ready, **when** its text is searched, **then** it returns no results for that item.
+
+### R16 · Ingestion input is bounded and validated
+
+The ingestion endpoint enforces a request body size limit, a maximum chunk count, and content-type validation before accepting bytes, so an unbounded or malformed request is rejected rather than exhausting memory or disk (spec §20).
+- **Given** a request over the configured body-size limit, **when** it is served, **then** it is rejected with a 413 (payload too large) and nothing is staged or queued.
+- **Given** a request whose content type is not an accepted input (text/Markdown), **when** it is served, **then** it is rejected with a 415 (unsupported media type).
 
 ## Decisions
 
@@ -146,11 +158,11 @@ PostgreSQL via SQLAlchemy + Alembic holds structured knowledge and processing st
 
 ### D2 · Pluggable content-addressed blob store
 
-A small storage Protocol (`put/get/stat/delete` + `list_objects`) with `sha256/<hex>` content-addressed keys, so `put` is idempotent (same bytes → same key) and a retried upload converges. Artifact rows track `pending`/`present`; there is no lock held across the upload and no delete path this slice. SeaweedFS is the default provider; an in-memory fake shares the contract test. Rejected: binding code to one SDK's types; holding a DB transaction open across an unbounded upload (it stalls retries and cannot release its own idle-in-transaction lock). Details: notes.md#d2
+A small storage Protocol (`put/get/stat/delete` + `list_objects`) with `sha256/<hex>` content-addressed keys, so `put` is idempotent (same bytes → same key) and a retried upload converges. Artifact rows track `pending`/`present`; there is no lock held across the upload and no delete path this slice. The contract suite exercised here covers `put/get/stat` only; `delete` and `list_objects` stay on the Protocol for interface completeness (callers never see SDK types) but ship untested, because the deletion plan owns their semantics including cross-base ref-counting of the shared object key. SeaweedFS is the default provider; an in-memory fake shares the contract test. Rejected: binding code to one SDK's types; holding a DB transaction open across an unbounded upload (it stalls retries and cannot release its own idle-in-transaction lock). Details: notes.md#d2
 
 ### D3 · Temporal with IDs-only payloads and two-level duplicate rejection
 
-Durable orchestration via Temporal; workflows pass only ids/refs and a CI check fails any history payload over a size cap. Request bytes are staged by the API service's idempotent `put` (no DB row), and the returned `sha256/<hex>` ref starts the workflow — so a failed start leaves only an unreferenced blob, never an orphan row. The workflow id is a caller idempotency key with `ALLOW_DUPLICATE_FAILED_ONLY`. Rejected: a plain task queue without durable execution; putting request bytes in the workflow input (it fails the history guard). Details: notes.md#d3
+Durable orchestration via Temporal; workflows pass only ids/refs and a CI check fails any history payload over a size cap. An application service writes the `ingestion_job` row (`INSERT … ON CONFLICT` on the caller idempotency key), stages the bytes with the API service's idempotent `put` (no artifact row), and starts the workflow with the returned `sha256/<hex>` ref and that same key as the workflow id (`ALLOW_DUPLICATE_FAILED_ONLY`); a start that fails after the row commits marks the job `failed` (never a stranded `queued` row), and a failed `put`/start leaves at most an unreferenced blob, never an orphan artifact row. Rejected: a plain task queue without durable execution; putting request bytes in the workflow input (it fails the history guard). Details: notes.md#d3
 
 ### D4 · Thin adapters via fastmcp.Client behind dynamic discovery; no external handle trusted
 
@@ -174,7 +186,7 @@ Offline unit tests use the in-memory object-store fake; one storage contract sui
 
 ### D9 · Effectively-once ingestion
 
-Effectively-once without external-side-effect machinery: `artifact` unique on `(knowledge_base_id, checksum)`, `source` unique on `(knowledge_base_id, artifact_id)` for one item, and the Temporal `ALLOW_DUPLICATE_FAILED_ONLY` id for start retries — all `INSERT … ON CONFLICT`. `idempotency_keys` and advisory-lock "no newer attempt" fencing are deferred to the integration plan (this slice has no external side effects; content-addressed puts are already idempotent). Rejected: shipping fencing machinery with no consumer. Details: notes.md#d9
+Effectively-once without external-side-effect machinery: `artifact` unique on `(knowledge_base_id, checksum)`, `source` unique on `(knowledge_base_id, artifact_id)` for one item, `content_chunk` unique on `(content_version_id, start_offset)` for idempotent retried chunk writes, `ingestion_job` unique on the caller idempotency key, and the Temporal `ALLOW_DUPLICATE_FAILED_ONLY` id for start retries — all `INSERT … ON CONFLICT`. `idempotency_keys` and advisory-lock "no newer attempt" fencing are deferred to the integration plan (this slice has no external side effects; content-addressed puts are already idempotent). Rejected: shipping fencing machinery with no consumer. Details: notes.md#d9
 
 ### D10 · Lexical search is a concrete ranked service this plan
 
@@ -209,10 +221,11 @@ Implement lexical search now as one concrete ranked-result service; introduce th
 
 - Packages / directories: `src/mx_knowledge/` (domain, config, api, persistence, storage, ingestion, retrieval, workflows, activities), `migrations/`, `tests/`, `docker/`, `docker-compose.yml`.
 - Data: PostgreSQL (schema + FTS indexes); SeaweedFS objects; Temporal namespaces/queues.
-- Jobs / APIs: Temporal workflows + activities + task queues; REST `/v1/knowledge-bases`, `/v1/ingestions`, `/v1/knowledge-items`, `/v1/search`, `/health`, `/ready`.
+- Jobs / APIs: Temporal workflows + activities + task queues; REST `/v1/knowledge-bases`, `/v1/ingestions` (+ `/{id}` status, `/{id}/cancel`), `/v1/knowledge-items`, `/v1/search`, `/health`, `/ready`.
 
 ## Links
 
+- `notes.md` (this plan folder) — the depth behind the main risk and the durable-spine mechanics: persistence/blob-store/Temporal choices (d1–d3), the testing spine (d8), and the effectively-once unique-key list (d9).
 - `docs/main-instructions.md` — the governing project specification (import → persist → retrieve loop, §9–§14, §16–§20).
 - `docs/reference-research.md` — verified contracts, reusable patterns, and defects to avoid across the six reference repos.
 - `docs/decision-log.md` — durable decisions recorded as the plan closes.
@@ -221,8 +234,8 @@ Implement lexical search now as one concrete ranked-result service; introduce th
 
 | Phase | Title | Status | Tasks |
 | --- | --- | --- | --- |
-| 01 | Persistence and storage foundation | draft | 0/13 |
-| 02 | Durable text/Markdown ingestion | draft | 0/9 |
+| 01 | Persistence and storage foundation | draft | 0/14 |
+| 02 | Durable text/Markdown ingestion | draft | 0/10 |
 | 03 | Foundational API and lexical retrieval | draft | 0/7 |
 
 ## Decision log

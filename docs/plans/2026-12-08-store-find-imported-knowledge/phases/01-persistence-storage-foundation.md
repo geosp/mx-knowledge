@@ -5,7 +5,7 @@ status: draft
 branch: null
 base: null
 delivers: [R1, R2, R4, R5, R13, R14]
-design_review: { status: changes-requested, rounds: 2, last: 2026-12-08 }
+design_review: { status: changes-requested, rounds: 3, last: 2026-12-08 }
 impl_review: { status: none, rounds: 0, last: null }
 approved: null
 ---
@@ -20,14 +20,14 @@ A PostgreSQL schema for the modality-independent model, a pluggable content-addr
 
 ### 1. Config and dev environment
 
-- [ ] 1.1 Pydantic Settings groups (DB, Temporal, object store, inference placeholders, KB limits) with a documented `.env.example`, per-subsystem prefixes, secrets fail-fast, DB URL from parts (D1, D2). Verify: settings load with no secret set → clear actionable error.
+- [ ] 1.1 Pydantic Settings groups (DB, Temporal, object store, ingestion limits — max request-body bytes, max chunk count, accepted content types for R16) with a documented `.env.example`, per-subsystem prefixes, secrets fail-fast, DB URL from parts (D1, D2, R16). No inference settings are read this slice (R11 constructs no client). Verify: settings load with no secret set → clear actionable error; the ingestion-limit group has validated positive bounds.
 - [ ] 1.2 Docker Compose: Postgres+pgvector, Temporal (+ UI), SeaweedFS (S3), API service, worker service (D1, D2, D8). Verify: `docker compose up` reaches healthy Temporal + Postgres + SeaweedFS.
-- [ ] 1.3 `alembic` init + first migration with the FTS/`tsvector` setup (D1). Verify: `alembic upgrade head` then `downgrade base` clean on a fresh DB. (pgvector + the embeddings table are added in the retrieval plan, not here.)
+- [ ] 1.3 `alembic` init + an empty baseline revision (the schema and its `tsvector`/FTS setup arrive with the table migration in 2.2, so no FTS object is created before the tables it indexes) (D1). Verify: `alembic upgrade head` then `downgrade base` clean on a fresh DB.
 
 ### 2. Domain model and persistence
 
-- [ ] 2.1 SQLAlchemy models — KnowledgeBase (with a language-preference field), Source, KnowledgeItem, ContentVersion, ContentChunk, Artifact — each non-KB-scoped entity carries `knowledge_base_id`; unique keys per notes.md#d9 (artifact on content checksum; content_version on `(knowledge_item_id, normalized_checksum, processing_version/config_hash)`) (R1, R2, R4, D6). Verify: model imports; FK + unique constraints present.
-- [ ] 2.2 Alembic migrations for the schema in 2.1 (D1). Verify: `upgrade head` on an empty DB; FTS/`tsvector` and unique constraints present.
+- [ ] 2.1 SQLAlchemy models over an `asyncpg` engine (Apache-2.0, so the CI `licenses` allowlist stays green) — KnowledgeBase (with a language-preference field), Source, KnowledgeItem, ContentVersion, ContentChunk, Artifact — each non-KB-scoped entity carries `knowledge_base_id`; unique keys per notes.md#d9 (artifact `(knowledge_base_id, checksum)`; source `(knowledge_base_id, artifact_id)`; content_version `(knowledge_item_id, normalized_checksum, processing_version/config_hash)`; content_chunk `(content_version_id, start_offset)`) (R1, R2, R4, D6). Verify: model imports; FK + unique constraints present.
+- [ ] 2.2 Alembic migration for the schema in 2.1, including the generated `tsvector` column + a GIN FTS index on the chunk table (D1). Verify: `upgrade head` on an empty DB; FTS/`tsvector` and the unique constraints present.
 - [ ] 2.3 A repository/unit-of-work layer that requires a knowledge-base context on every read and write; no query path can omit it (R1). Verify: attempting an unscoped query raises; R1 isolation test passes (see 3.3).
 
 ### 3. Isolation and immutability tests
@@ -38,14 +38,14 @@ A PostgreSQL schema for the modality-independent model, a pluggable content-addr
 
 ### 4. Object store
 
-- [ ] 4.1 `BlobStore` Protocol (`put/get/stat/delete` + `list_objects`) with `sha256/<hex>` keys; narrow error taxonomy (D2, R5). Verify: interface-only tests.
-- [ ] 4.2 In-memory fake + SeaweedFS (S3) adapter sharing one contract suite; same bytes → same key (idempotent put) (D2, D8, R5). Verify: same contract suite green against both backends.
+- [ ] 4.1 `BlobStore` Protocol (`put/get/stat/delete` + `list_objects`) with `sha256/<hex>` keys and a narrow error taxonomy; `delete`/`list_objects` stay on the Protocol for interface completeness but ship untested this slice — the deletion plan owns their cross-base ref-counting semantics (D2, R5). Verify: interface-only tests; the contract suite (4.2) exercises `put/get/stat` only.
+- [ ] 4.2 In-memory fake + SeaweedFS (S3, boto3) adapter sharing one `put/get/stat` contract suite; same bytes → same key (idempotent put) (D2, D8, R5). Add a mypy `ignore_missing_imports` override for boto3 under the repo's strict mypy. Verify: same contract suite green against both backends; `mypy` passes.
 - [ ] 4.3 Convergent content-addressed registration: the API's idempotent `put` returns the `sha256/<hex>` ref, the first activity registers the `artifact` row `pending` and marks it `present` once `stat` confirms the object; a retried or concurrent upload re-puts the same key and converges with no duplicate row (D2, R5). Verify: failure-injection — interrupt after the row is written but before `present`; the retry re-puts and reaches present with no duplicate. No lock is held across the upload (D2, notes.md#d2).
 
 ### 5. Test spine
 
 - [ ] 5.1 In-memory object-store fake + the storage contract suite wired to CI (D2, D8, R13). No provider fakes in this phase — the text/Markdown path uses none. Verify: `pytest` green with no GPU and no network.
-- [ ] 5.2 CI service containers and a unit-vs-integration pytest marker split: add Postgres and SeaweedFS service containers plus a pinned, cached Temporal test-server to the test job, and run the integration marker set; adding a required job also updates `ci_gate.py`'s required list and `test_ci_gate.py` (R13, R14, D8). Verify: on a push the DB-integration, isolation, and storage-contract tests run (not skipped); offline unit tests still pass with no network.
+- [ ] 5.2 CI service containers and a unit-vs-integration pytest marker split: register a `integration` marker and make offline tests default; add Postgres and SeaweedFS service containers plus a pinned, cached Temporal test-server to the test job and run it with `-m integration`; a missing service makes the integration test fail (never silently skip). Adding a required job also updates `ci_gate.py`'s required list and `test_ci_gate.py` (R13, R14, D8). Verify: on a push the DB-integration, isolation, and storage-contract tests run (not skipped); `uv run pytest` offline still passes with no network.
 
 ## Rollout
 
