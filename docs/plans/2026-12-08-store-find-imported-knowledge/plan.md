@@ -1,6 +1,6 @@
 ---
 title: Store and find imported knowledge
-status: approved
+status: in-progress
 created: 2026-12-08
 updated: 2026-12-08
 design_review: { status: passed, rounds: 4, last: 2026-12-08 }
@@ -236,7 +236,7 @@ Implement lexical search now as one concrete ranked-result service; introduce th
 
 | Phase | Title | Status | Tasks |
 | --- | --- | --- | --- |
-| 01 | Persistence and storage foundation | draft | 0/14 |
+| 01 | Persistence and storage foundation | in-progress | 1/14 |
 | 02 | Durable text/Markdown ingestion | draft | 0/10 |
 | 03 | Foundational API and lexical retrieval | draft | 0/7 |
 

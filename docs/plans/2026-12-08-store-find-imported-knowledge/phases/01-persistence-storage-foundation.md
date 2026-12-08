@@ -1,9 +1,9 @@
 ---
 phase: 1
 title: Persistence and storage foundation
-status: approved
-branch: null
-base: null
+status: in-progress
+branch: docs/store-find-imported-knowledge-plan
+base: 6ebba7e6a1852c027bd5850d8f13372e03436925
 delivers: [R1, R2, R4, R5, R13, R14]
 design_review: { status: passed, rounds: 4, last: 2026-12-08 }
 impl_review: { status: none, rounds: 0, last: null }
@@ -20,7 +20,7 @@ A PostgreSQL schema for the modality-independent model, a pluggable content-addr
 
 ### 1. Config and dev environment
 
-- [ ] 1.1 Pydantic Settings groups (DB, Temporal, object store, ingestion limits — max request-body bytes, max chunk count, accepted content types for R16) with a documented `.env.example`, per-subsystem prefixes, secrets fail-fast, DB URL from parts (D1, D2, R16). No inference settings are read this slice (R11 constructs no client). Verify: settings load with no secret set → clear actionable error; the ingestion-limit group has validated positive bounds.
+- [x] 1.1 Pydantic Settings groups (DB, Temporal, object store, ingestion limits — max request-body bytes, max chunk count, accepted content types for R16) with a documented `.env.example`, per-subsystem prefixes, secrets fail-fast, DB URL from parts (D1, D2, R16). No inference settings are read this slice (R11 constructs no client). Verify: settings load with no secret set → clear actionable error; the ingestion-limit group has validated positive bounds.
 - [ ] 1.2 Docker Compose infra services: Postgres+pgvector, Temporal (+ UI), SeaweedFS (S3) (D1, D2, D8). The worker service joins in Phase 02 and the API service in Phase 03, once their code exists (no service image is defined before the code it runs). Verify: `docker compose up` reaches healthy Temporal + Postgres + SeaweedFS.
 - [ ] 1.3 `alembic` init + an empty baseline revision (the schema and its `tsvector`/FTS setup arrive with the table migration in 2.2, so no FTS object is created before the tables it indexes) (D1). Verify: `alembic upgrade head` then `downgrade base` clean on a fresh DB.
 

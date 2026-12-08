@@ -5,7 +5,7 @@ description = "Self-hosted, modality-independent knowledge engine that acquires,
 readme = "README.md"
 requires-python = ">=3.11,<3.14"
 license = "MIT"
-dependencies = []
+dependencies = ["pydantic-settings>=2.6"]
 
 [dependency-groups]
 dev = [
