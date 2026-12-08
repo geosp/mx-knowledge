@@ -1,0 +1,41 @@
+# Python
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Project data that stays local (see AGENTS.md)
+# (none)
+
+# Secrets and local environment
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Agent tooling: local, per-user settings and session data
+.claude/settings.local.json
+.claude/*.local.*
+
+# Editors / OS
+.idea/
+.vscode/*
+!.vscode/extensions.json
+.DS_Store
+
+# Scratch output from the github-pr skill
+pr-description.md
+
+# Files the new-project skill wrote beside an existing one, for the owner to merge,
+# and temporary files an interrupted scaffold run can leave
+*.new-project
+.scaffold-*.tmp

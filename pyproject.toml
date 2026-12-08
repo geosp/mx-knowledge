@@ -1,0 +1,46 @@
+[project]
+name = "mx-knowledge"
+version = "0.1.0"
+description = "Self-hosted, modality-independent knowledge engine that acquires, normalizes, understands, classifies, persists and exposes knowledge through a comprehensive REST API, composing existing specialized services."
+readme = "README.md"
+requires-python = ">=3.11,<3.14"
+license = "MIT"
+dependencies = []
+
+[dependency-groups]
+dev = [
+    "mypy>=1.13",
+    "pytest>=8.3",
+    "pyyaml>=6",
+    "ruff>=0.8",
+]
+
+[build-system]
+# The range follows the uv version CI pins (UV_VERSION in .github/workflows/ci.yml).
+requires = ["uv_build>=0.13.5,<0.14.0"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "mx_knowledge"
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM"]
+
+[tool.mypy]
+strict = true
+packages = ["mx_knowledge"]
+mypy_path = "src"
+
+# A dependency without type information (no py.typed marker), or one installed
+# only with an optional extra, needs an override like this:
+# [[tool.mypy.overrides]]
+# module = ["untyped_package", "untyped_package.*"]
+# ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# tests/test_ci_gate.py imports the CI gate script directly.
+pythonpath = [".github/scripts"]
