@@ -1,10 +1,10 @@
 ---
 title: Store and find imported knowledge
-status: draft
+status: approved
 created: 2026-12-08
 updated: 2026-12-08
-design_review: { status: changes-requested, rounds: 3, last: 2026-12-08 }
-approved: null
+design_review: { status: passed, rounds: 4, last: 2026-12-08 }
+approved: 2026-12-08
 adr_review: null
 ---
 
@@ -14,7 +14,7 @@ adr_review: null
 
 Establish the first working vertical slice of the knowledge engine: import directly supplied text and Markdown, store it durably, and find it again through a REST API — no external provider services and no generative LLM required.
 
-We stand up PostgreSQL (system of record), a pluggable S3-compatible artifact store (default SeaweedFS), a modality-independent domain model, and a FastAPI REST API. Ingestion runs as durable Temporal workflows that carry only ids/refs; the API service first stages the incoming bytes with an idempotent content-addressed write, then activities register the artifact and record an immutable content version with its searchable chunks — the full-text index is a generated column written with each chunk, so there is no separate indexing step. Knowledge bases stay isolated by a mandatory knowledge-base context in the data-access layer.
+We stand up PostgreSQL (system of record), a pluggable S3-compatible artifact store (default SeaweedFS), a modality-independent domain model, and a FastAPI REST API. Ingestion runs as durable Temporal workflows that carry only ids/refs. An application service first records the ingestion job and stages the incoming bytes with an idempotent content-addressed write, then activities register the artifact and record an immutable content version with its chunks. The full-text `tsvector` is written with each chunk row (its search config copied onto the row at insert), so there is no separate indexing step. Knowledge bases stay isolated by a mandatory knowledge-base context in the data-access layer.
 
 Why now: repository setup and reference research are done; this is the smallest build that proves the core loop (import → persist → retrieve with provenance) and the durable-processing spine every later phase reuses.
 
@@ -30,7 +30,7 @@ The engine is built over several plans, but its correctness rests on a spine (du
 - PostgreSQL schema + Alembic migrations with full-text-search indexes (asyncpg driver, Apache-2.0, to keep the CI license gate green; pgvector and the embeddings table are deferred to the retrieval plan).
 - Pluggable object-store interface backed by SeaweedFS (default) and an in-memory fake.
 - FastAPI REST API: knowledge bases, ingestion jobs, knowledge items, chunks, search, health/ready.
-- Docker Compose dev stack: Postgres+pgvector, Temporal, SeaweedFS, API, workers.
+- Docker Compose dev stack (final topology): Postgres+pgvector, Temporal, SeaweedFS, API, workers. Infra comes up in Phase 01; the worker joins in Phase 02 and the API in Phase 03 as their code exists. The Postgres image is pgvector-enabled now (though unused this slice) to avoid a later image/data swap.
 - Test scaffolding: an in-memory object-store fake with the SeaweedFS storage contract suite, Temporal time-skipping + history-replay, and a workflow-history size guard.
 
 ### Non-goals
@@ -51,6 +51,7 @@ The engine is built over several plans, but its correctness rests on a spine (du
 - **Source span**: the mapping from a chunk back to the original source (char offsets + native unit); precision is never invented.
 - **Artifact**: stored bytes in the object store (original documents, extraction outputs), content-addressed.
 - **Ingestion job**: the durable record of one import and its state (queued → processing → ready, or failed/cancelled); the extract/normalize/chunk work it drives runs in activities.
+- **Application service**: the code layer that holds business logic between the route handlers and the database/object store (D7); it, not a route handler, stages bytes and starts workflows. The "API service" is the deployed FastAPI process that hosts these services.
 - **Provider adapter**: a thin client to an existing external service; never reimplements it.
 - **Effectively-once**: a repeated import does not create duplicate knowledge, enforced at our layer.
 - **External provider services**: existing services mx-knowledge consumes and never reimplements — ScanScribe (OCR), pandoc-mcp (document conversion), MixSearch (web search and extraction), MxWhisper (audio transcription).
@@ -84,9 +85,9 @@ A content version is checksummed and never mutated, and a new processing configu
 
 ### R5 · Artifact bytes live in object storage, registered safely
 
-The API service writes artifact bytes to the object store under their sha256 key (an idempotent `put`), and a first activity then registers the `artifact` row as `pending` and marks it `present` once the object is confirmed; the store is content-addressed, so a retried or concurrent upload converges to the same bytes with no duplicate row.
+An ingestion application service writes artifact bytes to the object store under their sha256 key (the storage Protocol's idempotent `put`), and a first activity then registers the `artifact` row as `pending` and marks it `present` once the object is confirmed; the store is content-addressed, so a retried or concurrent upload converges to the same bytes with no duplicate row.
 - **Given** an upload interrupted after the artifact row is written but before it is marked present, **when** the activity retries, **then** it re-puts the same key and the row reaches present, with no duplicate.
-- **Given** a workflow start that fails after the API's `put`, **when** it is inspected, **then** only an unreferenced blob remains (for the later delete plan), with no orphan artifact row.
+- **Given** a workflow start that fails after the application service's `put`, **when** it is inspected, **then** only an unreferenced blob remains (for the later delete plan), with no orphan artifact row.
 
 ### R6 · Duplicate imports create no duplicate knowledge
 
@@ -105,11 +106,11 @@ Ingestion runs as Temporal workflows whose inputs/outputs are ids and refs only 
 An ingestion job can be cancelled, and an interrupted activity can be retried without corrupting previously persisted knowledge. Cancellation is a Temporal cancel (`WAIT_CANCELLATION_COMPLETED`); rows already committed stay as-is (stored, not ready) — no compensation this slice.
 - **Given** an activity killed mid-request, **when** it is retried, **then** no duplicate or half-written knowledge remains.
 - **Given** a running job is cancelled and the cancel lands, **when** it settles, **then** the job reaches `cancelled` and committed-but-not-ready rows remain queryable as not ready.
-- **Given** a workflow start that fails after the `ingestion_job` row was committed, **when** it settles, **then** the job is marked `failed` (never stranded in `queued`) and a retry with the same idempotency key re-attempts the start (notes.md#d3).
+- **Given** a start that returns an error after the `ingestion_job` row was committed, **when** it settles, **then** the job is marked `failed`, and a retry with the same idempotency key re-attempts the start; a first activity that later runs may move the job `queued`/`failed`→`processing`, recovering an ambiguous start whose response was lost (notes.md#d3). Automatic reconciliation of a `queued` row left by a process crash before the start is deferred to a later ops plan.
 
 ### R9 · Processing state is observable and partial readiness is explicit
 
-One ingestion state vocabulary, owned by the ingestion job: queued → processing → ready, or failed/cancelled. Because the `tsvector` is a generated column written with the chunk row, a ready item is immediately searchable, so there is no separate indexing step and no stored-but-unindexed state.
+One ingestion state vocabulary, owned by the ingestion job and transitioned by the creating activity (queued/failed → processing → ready, or failed/cancelled). Because the `tsvector` is written with the chunk row (its `regconfig` copied onto the row at insert — not a DB generated column, since `to_tsvector` is STABLE), a `ready` version is immediately searchable, so there is no separate indexing step and no stored-but-unindexed state (notes.md#d3).
 - **Given** an item whose ingestion job is still processing, **when** its state is read, **then** it reports processing (not yet ready).
 
 ### R10 · The REST API is the primary interface
@@ -140,15 +141,16 @@ The CI test job provides Postgres and SeaweedFS services and a pinned/cached Tem
 
 ### R15 · Lexical search returns verifiable evidence
 
-Full-text search over stored content returns bounded, stably-ordered results, each carrying its chunk text, knowledge-item and version ids, and its source span. Only chunks of items whose ingestion job is `ready` are searchable, so a partially-ingested item never appears.
+Full-text search over stored content returns bounded, stably-ordered results, each carrying its chunk text, knowledge-item and version ids, and its source span. Only chunks whose `content_version` was produced by an `ingestion_job` in state `ready` are searchable (the version records its creating job id), so a partially-ingested item never appears and readiness is single-valued per version.
 - **Given** indexed content, **when** a term is searched with a result limit, **then** results are bounded, stably ordered, and each carries chunk text, ids, and its source span.
-- **Given** an item whose ingestion job is not yet ready, **when** its text is searched, **then** it returns no results for that item.
+- **Given** a version whose creating ingestion job is not yet `ready`, **when** its text is searched, **then** it returns no results for that version.
 
 ### R16 · Ingestion input is bounded and validated
 
-The ingestion endpoint enforces a request body size limit, a maximum chunk count, and content-type validation before accepting bytes, so an unbounded or malformed request is rejected rather than exhausting memory or disk (spec §20).
+The ingestion endpoint rejects a request whose body exceeds the configured size limit or whose content type is not an accepted input before accepting it, and the ingestion path caps the number of chunks a single import may produce during chunking — so an unbounded or malformed request is refused rather than exhausting memory or disk (spec §20).
 - **Given** a request over the configured body-size limit, **when** it is served, **then** it is rejected with a 413 (payload too large) and nothing is staged or queued.
 - **Given** a request whose content type is not an accepted input (text/Markdown), **when** it is served, **then** it is rejected with a 415 (unsupported media type).
+- **Given** an accepted import that would produce more chunks than the configured cap, **when** chunking runs, **then** the job fails with an explicit error and no partial version is committed.
 
 ## Decisions
 
@@ -162,7 +164,7 @@ A small storage Protocol (`put/get/stat/delete` + `list_objects`) with `sha256/<
 
 ### D3 · Temporal with IDs-only payloads and two-level duplicate rejection
 
-Durable orchestration via Temporal; workflows pass only ids/refs and a CI check fails any history payload over a size cap. An application service writes the `ingestion_job` row (`INSERT … ON CONFLICT` on the caller idempotency key), stages the bytes with the API service's idempotent `put` (no artifact row), and starts the workflow with the returned `sha256/<hex>` ref and that same key as the workflow id (`ALLOW_DUPLICATE_FAILED_ONLY`); a start that fails after the row commits marks the job `failed` (never a stranded `queued` row), and a failed `put`/start leaves at most an unreferenced blob, never an orphan artifact row. Rejected: a plain task queue without durable execution; putting request bytes in the workflow input (it fails the history guard). Details: notes.md#d3
+Durable orchestration via Temporal; workflows pass only ids/refs and a pytest guard (in the existing `tests` job) fails any history payload over the size cap. An application service writes the `ingestion_job` row (`INSERT … ON CONFLICT` on `(knowledge_base_id, idempotency_key)`), stages the bytes with the storage Protocol's idempotent `put` (no artifact row), and starts the workflow with the returned `sha256/<hex>` ref and that key as the workflow id (`ALLOW_DUPLICATE_FAILED_ONLY`); only the row-insert winner proceeds to put-and-start. A start that returns an error after the commit marks the job `failed`, and a same-key retry of a still-`queued` row re-attempts the start; the first activity moves `queued`/`failed`→`processing` (recovering a lost start response); a crash before the start can leave a `queued` row, and its automatic reconciliation is a later ops plan. A failed `put`/start leaves at most an unreferenced blob, never an orphan artifact row. Rejected: a plain task queue without durable execution; putting request bytes in the workflow input (it fails the history guard). Details: notes.md#d3
 
 ### D4 · Thin adapters via fastmcp.Client behind dynamic discovery; no external handle trusted
 
@@ -174,7 +176,7 @@ Known content types select their provider by rule; a generative model is never c
 
 ### D6 · Separate evidence from derived content in the model
 
-`Source` (artifact + provenance) → `ContentVersion` (immutable, checksum, processing metadata) → `ContentChunk` (char offset + native-unit span). AI-derived summaries/keywords/embeddings attach to versions as separate, distinguishable data (later plans). Rejected: a transcription-shaped single table (MxWhisper's model, per research).
+`Source` (artifact + provenance) → `ContentVersion` (immutable, checksum, processing metadata, and the `ingestion_job` id that produced it — the single source of truth for whether a version is searchable) → `ContentChunk` (char offset + native-unit span). AI-derived summaries/keywords/embeddings attach to versions as separate, distinguishable data (later plans). Rejected: a transcription-shaped single table (MxWhisper's model, per research).
 
 ### D7 · Thin API over an application-service layer
 
@@ -186,7 +188,7 @@ Offline unit tests use the in-memory object-store fake; one storage contract sui
 
 ### D9 · Effectively-once ingestion
 
-Effectively-once without external-side-effect machinery: `artifact` unique on `(knowledge_base_id, checksum)`, `source` unique on `(knowledge_base_id, artifact_id)` for one item, `content_chunk` unique on `(content_version_id, start_offset)` for idempotent retried chunk writes, `ingestion_job` unique on the caller idempotency key, and the Temporal `ALLOW_DUPLICATE_FAILED_ONLY` id for start retries — all `INSERT … ON CONFLICT`. `idempotency_keys` and advisory-lock "no newer attempt" fencing are deferred to the integration plan (this slice has no external side effects; content-addressed puts are already idempotent). Rejected: shipping fencing machinery with no consumer. Details: notes.md#d9
+Effectively-once without external-side-effect machinery: `artifact` unique on `(knowledge_base_id, checksum)`, `source` unique on `(knowledge_base_id, artifact_id)` for one item, `content_chunk` unique on `(content_version_id, start_offset)` for idempotent retried chunk writes, `ingestion_job` unique on `(knowledge_base_id, idempotency_key)` (scoped per base, so a duplicate-key conflict can never resolve to another base's job row), and the Temporal `ALLOW_DUPLICATE_FAILED_ONLY` id for start retries — all `INSERT … ON CONFLICT`. Each `content_version` stores its creating `ingestion_job_id`, which R15 uses for single-valued ready-searchability. `idempotency_keys` and advisory-lock "no newer attempt" fencing are deferred to the integration plan (this slice has no external side effects; content-addressed puts are already idempotent). Rejected: shipping fencing machinery with no consumer. Details: notes.md#d9
 
 ### D10 · Lexical search is a concrete ranked service this plan
 

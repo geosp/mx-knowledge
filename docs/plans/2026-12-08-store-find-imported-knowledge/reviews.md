@@ -150,3 +150,30 @@ Run by the coordinator against a **committed** revision: HEAD `dacfaf2c123ddc15e
 | R3-N15 | Nit | ZO | R6 | "existing job (200/202)" pins no single status; same key + different payload undefined | accepted: 200/202 is a range the handler picks; same-key-different-payload reuse returns the existing job and is an implementation detail — R6 stays at "returns the existing job" |
 
 All Majors fixed in-plan (M1–M11); N1/N3/N9/N10/N11/N12/N13/N14 fixed; N2/N4/N5/N6/N7/N8/N15 accepted with reasons above. `plan-tool check`: 0 errors / 0 warnings; task counts (14/10/7) now match the table. **Recommended next step: a confirming round 4 with fresh reviewers** for the three lenses (Majors were fixed and some were real correctness gaps), per the design-review skill. No finding contested.
+
+## 2026-12-08 · design-review · plan · round 4 · passed (after fixes)
+Final/confirming round, run by the coordinator against a committed revision HEAD `6b0a5056497409c89086b58c47aece11ed5e3ba5` (branch `docs/store-find-imported-knowledge-plan`). Reviewers: fresh reader ✅ · codebase fit ✅ · zoom out ✅ (reports: docs/reviews/2026-12-08-store-find-imported-knowledge/raw/design-review-04-{fresh-reader,codebase-fit,zoom-out}.md). Structure check clean. All three lenses raised Majors (mostly newly-deepened lifecycle/correctness gaps + two buildability bugs); the owner directed "fix all Majors, then approve." Every Major is fixed below; `plan-tool check` is 0 errors / 0 warnings after the fixes, so the review is passed.
+
+| ID | Sev | Lens | Place | Finding | Resolution |
+| --- | --- | --- | --- | --- | --- |
+| R4-M1 | Major | FR | Summary/D2/D3/R5/R10 | "API service" vs "application service" conflated for the staging put; R10 forbids handler logic | fixed: Terms defines "application service"; R5/D3/notes d2–d3/Ph01 4.3 attribute staging to the application service |
+| R4-M2 | Major | FR | R16 | "max chunk count before accepting bytes" is impossible (count unknown pre-parse) | fixed: R16 — body-size + content-type checked before accept; chunk-count cap enforced during chunking (fails, no partial version) |
+| R4-M3 | Major | FR | Summary ¶2 | ~70-word sentence; ordering omitted the job-row-first step R8 depends on | fixed: Summary ¶2 split + corrected to record the job then stage bytes |
+| R4-M4 | Major | ZO | R8/R9 + Ph02 1.2/2.2 | No owner for workflow-side `processing`/`ready`/`cancelled`; no job↔item/version link to support them | fixed: R9/Ph02 1.2/2.2 assign transitions to the creating activity; `ingestion_job.knowledge_item_id` + `content_version.ingestion_job_id` links added (Ph02 1.3) |
+| R4-M5 | Major | ZO | notes d3; Ph02 2.4 | "never stranded in `queued`" false under crash-before-start and ambiguous start-success | fixed: notes d3/D3/R8/Ph02 2.4/3.2 — same-key retry re-attempts a `queued`/`failed` start, `failed→processing` recovers an ambiguous launch; crash-before-start auto-reconcile explicitly deferred to an ops plan (no over-claim) |
+| R4-M6 | Major | ZO | Ph02 1.3 / R1 / R6 | idempotency-key UNIQUE not KB-scoped → cross-base job leak via duplicate-POST `ON CONFLICT RETURNING` | fixed: UNIQUE on `(knowledge_base_id, idempotency_key)` (Ph02 1.3, D9, notes d9) |
+| R4-M7 | Major | ZO | R15 vs Ph02 1.3 | ready-searchability predicate undefined/ambiguous (reprocessed versions; multi-job items) | fixed: readiness pinned to the version — `content_version.ingestion_job_id` + join; R15/Ph03 2.1 restricted to versions from a `ready` job |
+| R4-M8 | Major | CF | Ph01 2.2 / R9 / notes d1 | generated `tsvector` column is unbuildable (`to_tsvector` STABLE ≠ IMMUTABLE) — contradicted notes d1 | fixed: `tsvector` is a plain column populated on insert / BEFORE INSERT trigger (Ph01 2.2, notes d1, R9) |
+| R4-M9 | Major | CF | Ph01 1.2 | Compose api/worker services defined in Phase 01 but their code ships in Ph02/03 → not executable | fixed: Phase 01 Compose is infra-only; worker joins in Ph02 Rollout, API in Ph03 1.2 |
+| R4-M10 | Major | CF | Ph03 delivers | R6/R8/R11 only verifiable in Phase 03 (their GWTs need the API/search) but Ph03 `delivers` omitted them | fixed: Ph03 `delivers` now includes R6, R8, R11 |
+| R4-N1 | Nit | ZO/CF | D2/Ph01 4.1; notes d2 | consumerless untested `delete`/`list_objects`; `Expired` error has no producer | accepted (round-3 decision: Protocol keeps them for interface completeness, untested; `Expired` dropped from d2) |
+| R4-N2 | Nit | CF | Ph01 4.2 | asyncpg ships no `py.typed` → mypy override needed too | fixed: 4.2 adds asyncpg override / dialect-string-only |
+| R4-N3 | Nit | CF | Ph02 2.1 | history-cap check form unspecified (new CI job would trigger R14 ci_gate changes) | fixed: 2.1 pins a pytest guard in the existing `tests` job |
+| R4-N4 | Nit | CF | What changes | pgvector in Compose image unused this slice | fixed: one-line justification (avoid later image/data swap) |
+| R4-N5 | Nit | ZO | Ph02 2.4/notes d3 | caller key used as workflow id with no length validation | fixed: validate within Temporal's 1000-char workflow-id limit (Ph02 2.4, notes d3) |
+| R4-N6 | Nit | FR | Terms/refs/D4-D5 | remaining undefined terms (spec §refs, MixSearch ADR-0001, fusion seam, advisory-fencing, "demos"); D4/D5 build nothing here | accepted: external refs have gists; D4/D5 are recorded decisions for the later plans (Non-goals say so); rest is implementation polish |
+
+No Blockers; every Major fixed in-plan. `plan-tool check`: 0 errors / 0 warnings. design_review set to `passed` (round 4). This is the second re-round; per the skill no further fresh round is run — remaining open items are the accepted Nits above, deferred to implementation.
+
+## 2026-12-08 · approved · plan (all phases)
+`plan-tool gate approve` = PASS. Plan status → approved, all three phases approved (design_review passed r4). Next: `/impl-plan start 01`. The plan folder must still reach `main` via its PR before the merge/approval is on the default branch (docs/reviews/README.md gate rule 2).
