@@ -1,0 +1,230 @@
+---
+title: Store and find imported knowledge
+status: draft
+created: 2026-12-08
+updated: 2026-12-08
+design_review: { status: changes-requested, rounds: 2, last: 2026-12-08 }
+approved: null
+adr_review: null
+---
+
+# Store and find imported knowledge
+
+## Summary
+
+Establish the first working vertical slice of the knowledge engine: import directly supplied text and Markdown, store it durably, and find it again through a REST API — no external services, no generative LLM required.
+
+We stand up PostgreSQL (system of record) + a pluggable S3-compatible artifact store (default SeaweedFS), a modality-independent domain model, and a FastAPI REST API. Ingestion runs as durable Temporal workflows carrying only ids/refs; the actual work — persisting the artifact, recording an immutable content version, and indexing the text for full-text search — happens in activities. Knowledge bases stay isolated by a mandatory knowledge-base context in the data-access layer.
+
+Why now: repository setup and reference research are done; this is the smallest build that proves the core loop (import → persist → retrieve with provenance) and the durable-processing spine every later phase reuses.
+
+Main risk: the durable-processing spine (Temporal + Postgres + object store) is the hardest part to get right and everything else sits on it, so duplicate prevention, cancellation, and recovery are explicit acceptance criteria. Details: notes.md.
+
+## Why
+
+The engine is built over several plans, but its correctness rests on a spine (durable ingestion that never corrupts stored knowledge under retries, restarts, and partial failures) plus a data model that keeps original evidence separate from derived enrichment. Building and independently testing that spine first — with only text/Markdown as input — de-risks the later plans that add embeddings, taxonomy, and external OCR/transcription/web services. A green, reviewable slice now is worth more than a wide, untested one later.
+
+## What changes
+
+- New Python package `mx_knowledge` with `domain/`, `config.py`, `api/`, `persistence/`, `storage/`, `ingestion/`, `retrieval/`, `workflows/`, `activities/`.
+- PostgreSQL schema + Alembic migrations with full-text-search indexes (pgvector and the embeddings table are deferred to the retrieval plan).
+- Pluggable object-store interface backed by SeaweedFS (default) and an in-memory fake.
+- FastAPI REST API: knowledge bases, ingestion jobs, knowledge items, chunks, search, health/ready.
+- Docker Compose dev stack: Postgres+pgvector, Temporal, SeaweedFS, API, workers.
+- Test scaffolding: an in-memory object-store fake with the SeaweedFS storage contract suite, Temporal time-skipping + history-replay, and a workflow-history size guard.
+
+### Non-goals
+
+- Semantic/embedding search, hybrid fusion, dynamic taxonomy, grounded QA — later plans (interfaces reserved, not built).
+- Deleting content — no `DELETE` endpoints, tombstones, sweep, or reconciliation this plan; artifact removal arrives with a later deletion plan.
+- Real integrations with the four provider services and the MCP consumption harness (client seam, a fake MCP server, provider fakes) are a later plan; this plan builds none of them.
+- Reprocess and retry endpoints (spec §14, optional) are later plans; this slice proves immutability and version-on-reprocess at the service layer only.
+- Authentication/authorization, web UI, MCP server, Kubernetes — out of initial scope (spec §2).
+
+## Terms
+
+- **Knowledge base**: an isolated collection with its own data boundary; every stored object belongs to exactly one.
+- **Source**: an original artifact plus its provenance (where it came from, checksum, native references).
+- **Knowledge item**: a modality-independent unit of information with a stable id, linked to one source.
+- **Content version**: an immutable, checksummed version of an item's normalized text, recording the processing version/config that produced it.
+- **Content chunk**: a span of a content version, anchored by character offset and (when available) a native unit (page, timestamp, byte).
+- **Source span**: the mapping from a chunk back to the original source (char offsets + native unit); precision is never invented.
+- **Artifact**: stored bytes in the object store (original documents, extraction outputs), content-addressed.
+- **Ingestion job**: the durable record of one import and its state (queued → processing → ready, or failed/cancelled); the extract/normalize/chunk work it drives runs in activities.
+- **Provider adapter**: a thin client to an existing external service; never reimplements it.
+- **Effectively-once**: a repeated import does not create duplicate knowledge, enforced at our layer.
+- **External provider services**: existing services mx-knowledge consumes and never reimplements — ScanScribe (OCR), pandoc-mcp (document conversion), MixSearch (web search and extraction), MxWhisper (audio transcription).
+- **Delete path (deferred)**: this slice never removes artifacts, so it has no tombstones, sweep, or reconciliation; those arrive with the later deletion plan.
+
+## Requirements
+
+### R1 · Knowledge bases are isolated
+
+Every stored object belongs to exactly one knowledge base, and no read or write for one base can see another's data. Enforcement is a mandatory knowledge-base context ("the KB filter") on every read and write in the data-access layer (Phase 01); over the API it is carried by a required `X-Knowledge-Base` header and threaded down to the repository.
+- **Given** two knowledge bases, **when** one searches or lists items, **then** it only ever sees its own.
+- **Given** a request naming a nonexistent base, **when** it is served, **then** it fails as not-found, never leaks the other base's data.
+
+### R2 · Knowledge items are modality-independent with stable ids
+
+A knowledge item represents a unit of information regardless of source (text, Markdown now; audio/scan/web later) and keeps one stable id for its lifetime.
+- **Given** an imported item, **when** it is retrieved after reprocessing, **then** it carries the same knowledge-item id.
+
+### R3 · Every chunk keeps source provenance; precision is never invented
+
+Every retrievable chunk links to its content version and a source span (char offset plus a native unit when the provider supplied one).
+- **Given** an import that supplied no page/timestamp info, **when** its chunks are retrieved, **then** only the offsets that actually exist are returned; no page number is fabricated.
+
+### R4 · Content versions are immutable and reprocessing never alters originals
+
+A content version is checksummed and never mutated, and a new processing configuration produces a new content version that records its processing version and config while the original is preserved.
+- **Given** an item with a stored version, **when** it is reprocessed with new settings, **then** the prior version is unchanged and a new version exists.
+
+### R5 · Artifact bytes live in object storage, registered safely
+
+The API service writes artifact bytes to the object store under their sha256 key (an idempotent `put`), and a first activity then registers the `artifact` row as `pending` and marks it `present` once the object is confirmed; the store is content-addressed, so a retried or concurrent upload converges to the same bytes with no duplicate row.
+- **Given** an upload interrupted after the artifact row is written but before it is marked present, **when** the activity retries, **then** it re-puts the same key and the row reaches present, with no duplicate.
+- **Given** a workflow start that fails after the API's `put`, **when** it is inspected, **then** only an unreferenced blob remains (for the later delete plan), with no orphan artifact row.
+
+### R6 · Duplicate imports create no duplicate knowledge
+
+Duplicate imports create no duplicate knowledge: `artifact` is unique on `(knowledge_base_id, checksum)` and `source` unique on `(knowledge_base_id, artifact_id)`, both via `INSERT … ON CONFLICT`, so repeated or overlapping runs yield one artifact and one knowledge item. The Temporal workflow id is the caller idempotency key with an `ALLOW_DUPLICATE_FAILED_ONLY` reuse policy, which dedups retries of a submission without blocking a re-import after a cancel or failure (mechanism: notes.md#d9).
+- **Given** the same content submitted twice to one base, **when** both finish, **then** there is one artifact and one knowledge item.
+- **Given** a duplicate `POST /v1/ingestions`, **when** it is served, **then** the response returns the existing job (200/202), not a second one.
+
+### R7 · Ingestion is durable and deterministic
+
+Ingestion runs as Temporal workflows whose inputs/outputs are ids and refs only (no content in workflow history, enforced by a history-size guard); all I/O is in activities.
+- **Given** a workflow retried or replayed, **when** it runs twice, **then** it produces the same persisted result (the content-addressed artifact write is idempotent).
+
+### R8 · Ingestion is cancellable and recovers from ambiguous failures
+
+An ingestion job can be cancelled, and an interrupted activity can be retried without corrupting previously persisted knowledge. Cancellation is a Temporal cancel (`WAIT_CANCELLATION_COMPLETED`); rows already committed stay as-is (stored, not ready) — no compensation this slice.
+- **Given** an activity killed mid-request, **when** it is retried, **then** no duplicate or half-written knowledge remains.
+- **Given** a running job is cancelled and the cancel lands, **when** it settles, **then** the job reaches `cancelled` and committed-but-not-ready rows remain queryable as not ready.
+
+### R9 · Processing state is observable and partial readiness is explicit
+
+One ingestion state vocabulary, owned by the ingestion job: queued → processing → ready, or failed/cancelled. Because the `tsvector` is a generated column written with the chunk row, a ready item is immediately searchable, so there is no separate indexing step and no stored-but-unindexed state.
+- **Given** an item whose ingestion job is still processing, **when** its state is read, **then** it reports processing (not yet ready).
+
+### R10 · The REST API is the primary interface
+
+Every capability is reachable through the versioned REST API, and route handlers only call application services (never database or provider code).
+- **Given** a valid import request, **when** it is served, **then** the handler delegates to an application service and the response carries a stable resource id and correct status.
+- **Given** the served API, **when** its OpenAPI is generated, **then** every endpoint has typed request/response models, consistent errors, and bounded/paginated list results.
+
+### R11 · The core works without a generative LLM
+
+Persisting an item, retrieving it by id, and lexically searching it all succeed with no generative model configured.
+- **Given** no inference endpoint configured, **when** an item is imported and then lexically searched, **then** both succeed.
+
+### R12 · Knowledge-base isolation is tested
+
+A regression test proves a query for one base cannot return another base's chunks.
+- **Given** two bases each holding chunks, **when** base A is searched, **then** zero base-B chunks appear, and the test fails if a KB filter is removed.
+
+### R13 · Ordinary tests need no GPU and use fakes
+
+Ordinary tests need no GPU. Offline unit tests use the in-memory object-store fake and need no network; DB- and Temporal-backed integration tests run against managed services (Postgres, SeaweedFS, and a pinned Temporal test server), split from the offline tests by pytest markers.
+- **Given** a machine with no GPU, **when** the offline unit suite runs, **then** it passes with no network.
+
+### R14 · CI runs the service-backed tests
+
+The CI test job provides Postgres and SeaweedFS services and a pinned/cached Temporal test-server, and runs the integration marker set; adding a new required job also updates `ci_gate.py`'s required list and its test.
+- **Given** a push, **when** CI runs, **then** the DB-integration, isolation, and storage-contract tests execute (not silently skipped).
+
+### R15 · Lexical search returns verifiable evidence
+
+Full-text search over stored content returns bounded, stably-ordered results, each carrying its chunk text, knowledge-item and version ids, and its source span.
+- **Given** indexed content, **when** a term is searched with a result limit, **then** results are bounded, stably ordered, and each carries chunk text, ids, and its source span.
+
+## Decisions
+
+### D1 · PostgreSQL is the single system of record
+
+PostgreSQL via SQLAlchemy + Alembic holds structured knowledge and processing state; PostgreSQL full-text search does lexical retrieval; pgvector and the embeddings table are introduced in the retrieval plan alongside their first writer (no empty table ships now). Rejected: Elasticsearch/separate vector DB (spec: avoid unjustified infra). Details: notes.md#d1
+
+### D2 · Pluggable content-addressed blob store
+
+A small storage Protocol (`put/get/stat/delete` + `list_objects`) with `sha256/<hex>` content-addressed keys, so `put` is idempotent (same bytes → same key) and a retried upload converges. Artifact rows track `pending`/`present`; there is no lock held across the upload and no delete path this slice. SeaweedFS is the default provider; an in-memory fake shares the contract test. Rejected: binding code to one SDK's types; holding a DB transaction open across an unbounded upload (it stalls retries and cannot release its own idle-in-transaction lock). Details: notes.md#d2
+
+### D3 · Temporal with IDs-only payloads and two-level duplicate rejection
+
+Durable orchestration via Temporal; workflows pass only ids/refs and a CI check fails any history payload over a size cap. Request bytes are staged by the API service's idempotent `put` (no DB row), and the returned `sha256/<hex>` ref starts the workflow — so a failed start leaves only an unreferenced blob, never an orphan row. The workflow id is a caller idempotency key with `ALLOW_DUPLICATE_FAILED_ONLY`. Rejected: a plain task queue without durable execution; putting request bytes in the workflow input (it fails the history guard). Details: notes.md#d3
+
+### D4 · Thin adapters via fastmcp.Client behind dynamic discovery; no external handle trusted
+
+Adapters consume existing MCP servers through `fastmcp.Client`, routing `search_tools`→`call_tool` (servers default to dynamic discovery), and pin the server tag. Because job/upload state is in-memory and purged, the adapter fetches results promptly and persists to our own storage; submission is made effectively-once in our layer. The MCP consumption harness (client seam, a fake MCP server, and the OCR/transcription/conversion/web provider fakes) is built in the integration plan; this plan records the decision and builds none of it. Rejected: reimplementing any provider.
+
+### D5 · Deterministic provider selection, no LLM for routine orchestration
+
+Known content types select their provider by rule; a generative model is never consulted to decide how to call a known tool. Rejected: an LLM-decides-the-tool orchestrator (adds nondeterminism and cost for a lookup that is already known).
+
+### D6 · Separate evidence from derived content in the model
+
+`Source` (artifact + provenance) → `ContentVersion` (immutable, checksum, processing metadata) → `ContentChunk` (char offset + native-unit span). AI-derived summaries/keywords/embeddings attach to versions as separate, distinguishable data (later plans). Rejected: a transcription-shaped single table (MxWhisper's model, per research).
+
+### D7 · Thin API over an application-service layer
+
+FastAPI routes validate input and call application services that hold business logic; no SQL or provider calls inside handlers. Rejected: thick route handlers (spec §14; and it makes logic untestable without a running web server).
+
+### D8 · Testing spine mirrors the reference services
+
+Offline unit tests use the in-memory object-store fake; one storage contract suite runs against both the in-memory fake and SeaweedFS; Temporal time-skipping env plus a committed-history replay test; DB-backed isolation and integration tests run against CI services. No GPU. Rejected: tests that need a live GPU/LLM; making the whole suite depend on the network (offline unit tests must run clean). Details: notes.md#d8
+
+### D9 · Effectively-once ingestion
+
+Effectively-once without external-side-effect machinery: `artifact` unique on `(knowledge_base_id, checksum)`, `source` unique on `(knowledge_base_id, artifact_id)` for one item, and the Temporal `ALLOW_DUPLICATE_FAILED_ONLY` id for start retries — all `INSERT … ON CONFLICT`. `idempotency_keys` and advisory-lock "no newer attempt" fencing are deferred to the integration plan (this slice has no external side effects; content-addressed puts are already idempotent). Rejected: shipping fencing machinery with no consumer. Details: notes.md#d9
+
+### D10 · Lexical search is a concrete ranked service this plan
+
+Implement lexical search now as one concrete ranked-result service; introduce the per-retriever + fusion seam in the retrieval plan when a second retriever exists, targeting unweighted RRF (k=60). Rejected now: a fusion seam with a stub and a single retriever (an empty abstraction); weighted RRF (no eval data to tune weights, per MixSearch ADR-0001).
+
+## Assumptions
+
+- Embeddings/pgvector search is out of this slice; the embeddings table and pgvector usage arrive with the retrieval plan, not here.
+- Real provider integrations and the MCP consumption harness (client seam, fake MCP server, provider fakes) are later plans; this plan builds none of them. The only fake this slice needs is the in-memory object-store fake.
+- Category/taxonomy management is deferred; no `Category` tables are added here.
+- SeaweedFS as default S3; `fastmcp.Client` (floor ≥4.1.3) as the MCP client (owner-confirmed).
+- Multilingual (English/Spanish) search-quality fixtures begin in the retrieval plan.
+
+## Risks
+
+- Durable spine is hard (retries × object store × DB, no atomic commit) → enforce R6/R7/R8 with failure-injection tests and a history-size guard before anything sits on it.
+- Knowledge-base isolation leaks → R1/R12 isolation tests run in every CI run, not just manual.
+- Object-store/DB divergence → a content-addressed idempotent put plus a `pending→present` artifact row; a retry re-puts and converges. Deletion and reconciliation are deferred to the later delete plan (R5).
+- Scope creep toward the full engine → Non-goals list; semantic/taxonomy/integrations are explicitly later plans.
+
+## Rollout & rollback
+
+- Local only (Docker Compose). No production rollout this plan. Build order 01 → 02 → 03: retrieval and demos depend on ingestion, which depends on the schema and blob store.
+- Migrations are forward-only Alembic revisions; full undo is `alembic downgrade base` (one-step downgrade is not "empty" for a multi-revision first schema). No data backfill (greenfield).
+- Rollback of code = revert the PR.
+
+## Open questions
+
+- None. Resolved 2026-12-08: the storage contract suite runs against the in-memory fake + SeaweedFS only (no second provider in Compose); the fake OpenAI-compatible model server is deferred to the retrieval plan, the first plan with an inference consumer.
+
+## Impact
+
+- Packages / directories: `src/mx_knowledge/` (domain, config, api, persistence, storage, ingestion, retrieval, workflows, activities), `migrations/`, `tests/`, `docker/`, `docker-compose.yml`.
+- Data: PostgreSQL (schema + FTS indexes); SeaweedFS objects; Temporal namespaces/queues.
+- Jobs / APIs: Temporal workflows + activities + task queues; REST `/v1/knowledge-bases`, `/v1/ingestions`, `/v1/knowledge-items`, `/v1/search`, `/health`, `/ready`.
+
+## Links
+
+- `docs/main-instructions.md` — the governing project specification (import → persist → retrieve loop, §9–§14, §16–§20).
+- `docs/reference-research.md` — verified contracts, reusable patterns, and defects to avoid across the six reference repos.
+- `docs/decision-log.md` — durable decisions recorded as the plan closes.
+
+## Phases
+
+| Phase | Title | Status | Tasks |
+| --- | --- | --- | --- |
+| 01 | Persistence and storage foundation | draft | 0/13 |
+| 02 | Durable text/Markdown ingestion | draft | 0/9 |
+| 03 | Foundational API and lexical retrieval | draft | 0/7 |
+
+## Decision log
+
+<!-- One dated line per change made after approval. -->
