@@ -17,6 +17,7 @@ from typing import Any
 
 import pytest
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 
 from mx_knowledge.persistence.db import SessionProvider, make_engine, make_session_factory
 from mx_knowledge.persistence.models import (
@@ -199,8 +200,53 @@ def test_mandatory_kb_filter_never_leaks_cross_base(db_url: str, fresh_schema: s
 
             # Contrast: an unscoped read WOULD see both bases — the whole point of
             # the filter. (Deliberately bypassing the unit of work here.)
+    asyncio.run(run())
+
+
+def test_kb_scope_refuses_cross_base_parent_reference(db_url: str, fresh_schema: str) -> None:
+    # IM2 (R1 / Task 2.3): the KB filter only stamps the entity's own
+    # knowledge_base_id; a write for base A that points a parent reference at
+    # base B's row must be refused at the DB, not silently committed. Composite
+    # FKs (knowledge_base_id, parent_id) -> parent(knowledge_base_id, id) are the
+    # enforcement; this test is red until they exist.
+    async def run() -> None:
+        async with _provider(db_url) as provider:
+            kb_a = await _make_kb(provider)
+            kb_b = await _make_kb(provider)
+            b = await _seed_item(provider, kb_b, "beta content", "cfg-b")
+
+            # A Source in base A may not reference base B's artifact.
             async with provider.session() as session:
-                all_items = list(await session.scalars(select(KnowledgeItem)))
-                assert {a["item"], b["item"]} <= {i.id for i in all_items}
+                uow_a = KnowledgeBaseUnitOfWork.open(session, kb_a)
+                bad_source = Source(artifact_id=b["artifact"], origin="direct")
+                await uow_a.add(bad_source)
+                with pytest.raises(IntegrityError):
+                    await session.commit()
+
+            # A ContentChunk in base A may not reference base B's content version.
+            async with provider.session() as session:
+                uow_a = KnowledgeBaseUnitOfWork.open(session, kb_a)
+                bad_chunk = ContentChunk(
+                    content_version_id=b["version"],
+                    start_offset=0,
+                    end_offset=4,
+                    text="leak",
+                    regconfig="english",
+                )
+                await uow_a.add(bad_chunk)
+                with pytest.raises(IntegrityError):
+                    await session.commit()
+
+            # The two illegal writes left nothing behind; only base B's chain
+            # exists, and it is fully intact.
+            async with provider.session() as session:
+                assert await session.scalar(
+                    select(func.count()).select_from(Source).where(Source.knowledge_base_id == kb_a)
+                ) == 0
+                assert await session.scalar(
+                    select(func.count())
+                    .select_from(ContentChunk)
+                    .where(ContentChunk.knowledge_base_id == kb_a)
+                ) == 0
 
     asyncio.run(run())

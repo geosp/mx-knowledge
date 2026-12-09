@@ -16,6 +16,7 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import async_engine_from_config
 
 from mx_knowledge.config import get_settings
+from mx_knowledge.persistence import models  # noqa: F401  (populates Base.metadata)
 from mx_knowledge.persistence.base import Base
 
 config = context.config

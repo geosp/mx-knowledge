@@ -8,6 +8,12 @@ Creates the six Phase 01 tables (task 2.1), a ``BEFORE INSERT OR UPDATE``
 trigger that populates ``content_chunk.search_vector`` from the row's own
 ``regconfig`` and ``text`` (task 2.2), and a GIN index over ``search_vector``.
 
+Each child table carries a composite foreign key
+``(knowledge_base_id, parent_id) -> parent(knowledge_base_id, id)`` (with a
+matching ``UNIQUE (knowledge_base_id, id)`` on the parent) so a row can only
+reference a parent in the same knowledge base — the DB-side half of the R1
+isolation the KB filter enforces in the data-access layer.
+
 The vector is a plain column populated by the trigger, NOT a generated column:
 ``to_tsvector`` is STABLE, and a generated column's expression must be IMMUTABLE
 (notes.md#d1). The per-row ``regconfig`` is stored so each chunk's search config
@@ -60,6 +66,9 @@ def upgrade() -> None:
         sa.UniqueConstraint(
             "knowledge_base_id", "checksum", name=op.f("uq_artifact_knowledge_base_id_checksum")
         ),
+        sa.UniqueConstraint(
+            "knowledge_base_id", "id", name=op.f("uq_artifact_knowledge_base_id_id")
+        ),
     )
     op.create_index(op.f("ix_artifact_knowledge_base_id"), "artifact", ["knowledge_base_id"])
 
@@ -78,9 +87,9 @@ def upgrade() -> None:
             ondelete="RESTRICT",
         ),
         sa.ForeignKeyConstraint(
-            ["artifact_id"],
-            ["artifact.id"],
-            name=op.f("fk_source_artifact_id_artifact"),
+            ["knowledge_base_id", "artifact_id"],
+            ["artifact.knowledge_base_id", "artifact.id"],
+            name=op.f("fk_source_knowledge_base_id_artifact"),
             ondelete="RESTRICT",
         ),
         sa.PrimaryKeyConstraint("id", name=op.f("pk_source")),
@@ -89,6 +98,7 @@ def upgrade() -> None:
             "artifact_id",
             name=op.f("uq_source_knowledge_base_id_artifact_id"),
         ),
+        sa.UniqueConstraint("knowledge_base_id", "id", name=op.f("uq_source_knowledge_base_id_id")),
     )
     op.create_index(op.f("ix_source_knowledge_base_id"), "source", ["knowledge_base_id"])
 
@@ -106,12 +116,15 @@ def upgrade() -> None:
             ondelete="RESTRICT",
         ),
         sa.ForeignKeyConstraint(
-            ["source_id"],
-            ["source.id"],
-            name=op.f("fk_knowledge_item_source_id_source"),
+            ["knowledge_base_id", "source_id"],
+            ["source.knowledge_base_id", "source.id"],
+            name=op.f("fk_knowledge_item_knowledge_base_id_source"),
             ondelete="RESTRICT",
         ),
         sa.PrimaryKeyConstraint("id", name=op.f("pk_knowledge_item")),
+        sa.UniqueConstraint(
+            "knowledge_base_id", "id", name=op.f("uq_knowledge_item_knowledge_base_id_id")
+        ),
     )
     op.create_index(
         op.f("ix_knowledge_item_knowledge_base_id"), "knowledge_item", ["knowledge_base_id"]
@@ -133,9 +146,9 @@ def upgrade() -> None:
             ondelete="RESTRICT",
         ),
         sa.ForeignKeyConstraint(
-            ["knowledge_item_id"],
-            ["knowledge_item.id"],
-            name=op.f("fk_content_version_knowledge_item_id_knowledge_item"),
+            ["knowledge_base_id", "knowledge_item_id"],
+            ["knowledge_item.knowledge_base_id", "knowledge_item.id"],
+            name=op.f("fk_content_version_knowledge_base_id_knowledge_item"),
             ondelete="RESTRICT",
         ),
         sa.PrimaryKeyConstraint("id", name=op.f("pk_content_version")),
@@ -145,6 +158,9 @@ def upgrade() -> None:
             "processing_version",
             "config_hash",
             name="uq_content_version_item_dedup",
+        ),
+        sa.UniqueConstraint(
+            "knowledge_base_id", "id", name=op.f("uq_content_version_knowledge_base_id_id")
         ),
     )
     op.create_index(
@@ -178,9 +194,9 @@ def upgrade() -> None:
             ondelete="RESTRICT",
         ),
         sa.ForeignKeyConstraint(
-            ["content_version_id"],
-            ["content_version.id"],
-            name=op.f("fk_content_chunk_content_version_id_content_version"),
+            ["knowledge_base_id", "content_version_id"],
+            ["content_version.knowledge_base_id", "content_version.id"],
+            name=op.f("fk_content_chunk_knowledge_base_id_content_version"),
             ondelete="RESTRICT",
         ),
         sa.PrimaryKeyConstraint("id", name=op.f("pk_content_chunk")),

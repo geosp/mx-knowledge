@@ -16,7 +16,16 @@ from __future__ import annotations
 
 import uuid
 
-from sqlalchemy import CheckConstraint, ForeignKey, Integer, Text, UniqueConstraint, Uuid
+from sqlalchemy import (
+    CheckConstraint,
+    ForeignKey,
+    ForeignKeyConstraint,
+    Index,
+    Integer,
+    Text,
+    UniqueConstraint,
+    Uuid,
+)
 from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -50,6 +59,9 @@ class Artifact(KnowledgeBaseScopedMixin, UUIDPkMixin, TimestampMixin, Base):
     __table_args__ = (
         # Identical bytes dedup within a base, and never across bases (notes.md#d9).
         UniqueConstraint("knowledge_base_id", "checksum"),
+        # Parent target for the KB-scoped composite FK on source (IM2/R1): a child
+        # may only reference an artifact in the same base.
+        UniqueConstraint("knowledge_base_id", "id"),
         CheckConstraint(
             "status IN ('pending','present')",
             name="artifact_status",
@@ -70,11 +82,19 @@ class Source(KnowledgeBaseScopedMixin, UUIDPkMixin, TimestampMixin, Base):
     __table_args__ = (
         # Overlapping runs cannot both create one knowledge item (notes.md#d9).
         UniqueConstraint("knowledge_base_id", "artifact_id"),
+        # Parent target for the KB-scoped composite FK on knowledge_item (IM2/R1).
+        UniqueConstraint("knowledge_base_id", "id"),
+        # A source may only point at an artifact in its own base (IM2/R1): the
+        # composite FK ties (knowledge_base_id, artifact_id) to artifact in the
+        # same base, so a cross-base reference is refused at the DB.
+        ForeignKeyConstraint(
+            ["knowledge_base_id", "artifact_id"],
+            ["artifact.knowledge_base_id", "artifact.id"],
+            ondelete="RESTRICT",
+        ),
     )
 
-    artifact_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid, ForeignKey("artifact.id", ondelete="RESTRICT"), nullable=False
-    )
+    artifact_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
     origin: Mapped[str | None] = mapped_column(Text)
     # Native references the provider supplied (page/timestamp/byte anchors);
     # precision is never invented (R3), so this stays nullable.
@@ -89,10 +109,18 @@ class KnowledgeItem(KnowledgeBaseScopedMixin, UUIDPkMixin, TimestampMixin, Base)
     """
 
     __tablename__ = "knowledge_item"
-
-    source_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid, ForeignKey("source.id", ondelete="RESTRICT"), nullable=False
+    __table_args__ = (
+        # Parent target for the KB-scoped composite FK on content_version (IM2/R1).
+        UniqueConstraint("knowledge_base_id", "id"),
+        # An item may only point at a source in its own base (IM2/R1).
+        ForeignKeyConstraint(
+            ["knowledge_base_id", "source_id"],
+            ["source.knowledge_base_id", "source.id"],
+            ondelete="RESTRICT",
+        ),
     )
+
+    source_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
     modality: Mapped[str] = mapped_column(Text, nullable=False, default="text")
 
 
@@ -112,11 +140,17 @@ class ContentVersion(KnowledgeBaseScopedMixin, UUIDPkMixin, TimestampMixin, Base
             "config_hash",
             name="uq_content_version_item_dedup",
         ),
+        # Parent target for the KB-scoped composite FK on content_chunk (IM2/R1).
+        UniqueConstraint("knowledge_base_id", "id"),
+        # A version may only point at an item in its own base (IM2/R1).
+        ForeignKeyConstraint(
+            ["knowledge_base_id", "knowledge_item_id"],
+            ["knowledge_item.knowledge_base_id", "knowledge_item.id"],
+            ondelete="RESTRICT",
+        ),
     )
 
-    knowledge_item_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid, ForeignKey("knowledge_item.id", ondelete="RESTRICT"), nullable=False
-    )
+    knowledge_item_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
     normalized_checksum: Mapped[str] = mapped_column(Text, nullable=False)
     processing_version: Mapped[str] = mapped_column(Text, nullable=False)
     config_hash: Mapped[str] = mapped_column(Text, nullable=False)
@@ -130,11 +164,18 @@ class ContentChunk(KnowledgeBaseScopedMixin, UUIDPkMixin, TimestampMixin, Base):
         # A retried chunk insert is idempotent (notes.md#d9, R7).
         UniqueConstraint("content_version_id", "start_offset"),
         CheckConstraint("end_offset >= start_offset", name="chunk_offsets_ordered"),
+        # A chunk may only point at a version in its own base (IM2/R1).
+        ForeignKeyConstraint(
+            ["knowledge_base_id", "content_version_id"],
+            ["content_version.knowledge_base_id", "content_version.id"],
+            ondelete="RESTRICT",
+        ),
+        # GIN FTS index over the trigger-populated search_vector (migration 2.2);
+        # declared here so ``alembic check`` sees no drift against the DB.
+        Index("ix_content_chunk_search_vector", "search_vector", postgresql_using="gin"),
     )
 
-    content_version_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid, ForeignKey("content_version.id", ondelete="RESTRICT"), nullable=False
-    )
+    content_version_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
     # Character span within the version's normalized text.
     start_offset: Mapped[int] = mapped_column(Integer, nullable=False)
     end_offset: Mapped[int] = mapped_column(Integer, nullable=False)
