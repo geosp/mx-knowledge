@@ -11,6 +11,7 @@ dependencies = [
     "boto3>=1.44.21",
     "pydantic-settings>=2.6",
     "sqlalchemy[asyncio]>=2.1.10",
+    "temporalio>=1.38.0",
 ]
 
 [dependency-groups]
