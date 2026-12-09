@@ -230,8 +230,8 @@ jobs:
           # ("BSD-3-Clause AND LicenseRef-scancode-protobuf") the allowlist can't
           # match; same package-exception pattern.
           allow-dependencies-licenses: >-
-            pkg:pypi/typing-extensions
-            pkg:pypi/protobuf
+            pkg:pypi/typing-extensions,
+            pkg:pypi/protobuf,
             pkg:pypi/types-protobuf
           # asyncpg (SQLAlchemy's async Postgres driver) is under the PostgreSQL
           # License, whose SPDX id is PostgreSQL.
