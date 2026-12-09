@@ -31,8 +31,8 @@ A versioned REST API exposes the slice end to end — create a knowledge base, i
 
 ### 3. Demonstration and docs
 
-- [ ] 3.1 Reproducible demo as a `docs/demos/<YYYY-MM-DD>-<slug>/README.md` record (per `docs/demos/README.md`): create a base → import text + Markdown → poll progress → search → retrieve a chunk with its source span, entirely over HTTP (R10, R11). Verify: the recorded commands run against the local Compose stack and pass.
-- [ ] 3.2 Failure-scenario demos for the slice: repeated import (R6), KB isolation (R12), cancellation (R8) as executable checks, not prose. Verify: each demo exits non-zero if the behavior regresses.
+- [x] 3.1 Reproducible demo as a `docs/demos/<YYYY-MM-DD>-<slug>/README.md` record (per `docs/demos/README.md`): create a base → import text + Markdown → poll progress → search → retrieve a chunk with its source span, entirely over HTTP (R10, R11). Verify: the recorded commands run against the local Compose stack and pass.
+- [x] 3.2 Failure-scenario demos for the slice: repeated import (R6), KB isolation (R12), cancellation (R8) as executable checks, not prose. Verify: each demo exits non-zero if the behavior regresses.
 
 ## Rollout
 
