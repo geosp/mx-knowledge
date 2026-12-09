@@ -13,7 +13,7 @@ import uuid
 from dataclasses import dataclass
 from typing import Protocol, TypeVar
 
-from sqlalchemy import select
+from sqlalchemy import Insert, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 
@@ -101,6 +101,17 @@ class KnowledgeBaseUnitOfWork:
 
     async def flush(self) -> None:
         await self._session.flush()
+
+    async def execute_insert(self, stmt: Insert) -> None:
+        """Execute a single Core ``INSERT`` on the scoped session.
+
+        This is the one write path that bypasses :meth:`add`, used for the
+        convergent ``INSERT … ON CONFLICT`` artifact insert (D9). The caller
+        stamps ``knowledge_base_id`` from ``scope`` itself; the mandatory filter
+        guards reads, and this insert sets the column explicitly so a
+        cross-base ``ON CONFLICT`` can never resolve to another base's row.
+        """
+        await self._session.execute(stmt)
 
     async def commit(self) -> None:
         await self._session.commit()

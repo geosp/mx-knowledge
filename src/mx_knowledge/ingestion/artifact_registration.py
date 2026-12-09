@@ -12,11 +12,17 @@ Order of operations, deliberately:
 
 A retried or concurrent upload re-puts the same key (same bytes → same key) and
 re-runs the same steps, so the state converges to ``present`` with exactly one
-row: the ``(knowledge_base_id, checksum)`` unique constraint (notes.md#d9) is the
-guard against a duplicate insert.
+row. The pending-row insert is ``INSERT … ON CONFLICT (knowledge_base_id,
+checksum) DO NOTHING`` (notes.md#d9), so a concurrent upload whose insert loses
+the race is a no-op rather than a ``UniqueViolation``; the row is then re-found
+scoped to this base and driven to ``present`` by both callers.
 """
 
 from __future__ import annotations
+
+import uuid
+
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from mx_knowledge.persistence.models import Artifact
 from mx_knowledge.persistence.repository import KnowledgeBaseUnitOfWork
@@ -26,26 +32,38 @@ from mx_knowledge.storage.blobstore import BlobStore
 async def register_artifact(
     uow: KnowledgeBaseUnitOfWork, store: BlobStore, *, data: bytes, content_type: str
 ) -> Artifact:
+    # 1. put is idempotent (content-addressed) and runs OUTSIDE any DB txn (d2).
     ref = await store.put(data)
 
-    existing = await uow.find(Artifact, checksum=ref.checksum)
-    if existing is None:
-        artifact = Artifact(
+    # 2. Convergent pending-row insert: a concurrent upload whose insert loses
+    # the race is a no-op (DO NOTHING), not a UniqueViolation, so both callers
+    # converge. The row is committed here so a crash leaves a durable pending
+    # row rather than a lost insert.
+    stmt = (
+        pg_insert(Artifact)
+        .values(
+            id=uuid.uuid4(),
+            knowledge_base_id=uow.scope.knowledge_base_id,
             checksum=ref.checksum,
             storage_key=ref.key,
             content_type=content_type,
             size_bytes=ref.size_bytes,
             status="pending",
         )
-        await uow.add(artifact)
-        await uow.flush()
-        await uow.commit()  # the pending row is now durable
-    else:
-        artifact = existing
+        .on_conflict_do_nothing(index_elements=["knowledge_base_id", "checksum"])
+    )
+    await uow.execute_insert(stmt)
+    await uow.commit()  # the pending row (ours or a winner's) is now durable
 
-    # Confirm the object landed; a store error leaves the row pending for retry.
+    # 3. Re-find the single row scoped to this base (the insert-or-conflict
+    # guarantees exactly one), then confirm the object landed. A store error
+    # leaves the row pending for a retry that re-puts the same key.
+    artifact = await uow.find(Artifact, checksum=ref.checksum)
+    if artifact is None:  # pragma: no cover - the insert guarantees a row
+        raise AssertionError("artifact row vanished after convergent insert")
     await store.stat(ref)
 
+    # 4. Mark present; both callers write the same value, so it is idempotent.
     artifact.status = "present"
     await uow.commit()
     return artifact

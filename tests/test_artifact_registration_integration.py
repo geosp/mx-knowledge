@@ -83,6 +83,58 @@ def test_registration_converges_after_interrupt(db_url: str, fresh_schema: str) 
     asyncio.run(run())
 
 
+def test_concurrent_same_bytes_registration_converges(db_url: str, fresh_schema: str) -> None:
+    # R5/D9/Task 4.3: two concurrent registrations of the SAME bytes in one base
+    # must converge to one ``present`` row. The find-then-insert form makes the
+    # loser raise a UniqueViolation on uq_artifact_knowledge_base_id_checksum;
+    # ON CONFLICT DO NOTHING makes it converge inline.
+    data = b"concurrent identical payload"
+
+    async def run() -> None:
+        async with _provider(db_url) as provider:
+            kb = await _make_kb(provider)
+            store = InMemoryBlobStore()
+            # Make the INSERT race deterministic (asyncio would otherwise let one
+            # coroutine commit before the other's find runs): warm both sessions'
+            # connections so neither find is delayed by connect setup, then gate
+            # each task's first (pre-insert) find on a barrier so both see "no
+            # row" before either inserts. Only the first find is gated, so the
+            # fixed path's post-insert re-find is not blocked.
+            gate = asyncio.Barrier(2)
+
+            async def race() -> Artifact | BaseException:
+                async with provider.session() as session:
+                    uow = KnowledgeBaseUnitOfWork.open(session, kb)
+                    await uow.find(Artifact, checksum="warm-up-no-such-checksum")
+                    real_find = uow.find
+                    entered = False
+
+                    async def find(*args: object, **kwargs: object) -> Artifact | None:
+                        nonlocal entered
+                        if not entered:
+                            entered = True
+                            await gate.wait()
+                        return await real_find(*args, **kwargs)
+
+                    uow.find = find  # type: ignore[method-assign]
+                    return await register_artifact(uow, store, data=data, content_type="text/plain")
+
+            results = await asyncio.gather(race(), race(), return_exceptions=True)
+            for result in results:
+                assert isinstance(result, Artifact), f"registration raised {result!r}"
+                assert result.status == "present"
+
+            async with provider.session() as session:
+                count = await session.scalar(
+                    select(func.count())
+                    .select_from(Artifact)
+                    .where(Artifact.knowledge_base_id == kb)
+                )
+                assert count == 1
+
+    asyncio.run(run())
+
+
 def test_registration_marks_present_on_clean_run(db_url: str, fresh_schema: str) -> None:
     async def run() -> None:
         async with _provider(db_url) as provider:
