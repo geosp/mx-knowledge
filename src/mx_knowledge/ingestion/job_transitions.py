@@ -42,9 +42,13 @@ async def set_job_state(
     sources = [s for s in from_states if can_transition(s, to_state)]
     if not sources:
         raise ValueError(f"no legal transition into {to_state.value} from {sorted(from_states)}")
-    values: dict[str, object] = {"state": to_state.value}
-    if error is not None:
-        values["error"] = error[:MAX_ERROR_LEN]
+    # `error` mirrors "the job is failed, and why": only failure-setters pass a
+    # reason, so every other transition clears it - a recovered (failed -> ... ->
+    # ready) job never carries a stale failure reason (R9).
+    values: dict[str, object] = {
+        "state": to_state.value,
+        "error": error[:MAX_ERROR_LEN] if error is not None else None,
+    }
     if knowledge_item_id is not None:
         values["knowledge_item_id"] = knowledge_item_id
     stmt = (

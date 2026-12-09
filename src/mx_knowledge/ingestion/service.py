@@ -230,11 +230,15 @@ class IngestionService:
     ) -> bool:
         """Stage the bytes and start the workflow; report whether it launched.
 
-        Returns ``False`` when the start no-ops because a run already owns the id
-        (so ``started`` never misreports a duplicate as a fresh launch).
+        Returns ``False`` when the start no-ops because a run already owns the id.
+        A failure of either the ``put`` or the start marks the still-``queued`` job
+        ``failed`` and raises :class:`StartFailedError`, so a same-key retry of the
+        failed row re-attempts rather than stranding a ``queued`` row with no blob.
         """
-        await self._store.put(data)
         try:
+            # Content-addressed, idempotent; a failed put or start leaves at most an
+            # unreferenced blob (R5) - no artifact row was written.
+            await self._store.put(data)
             await self._client.start_workflow(
                 IngestionWorkflow.run,
                 args=[str(kb), str(job_id)],

@@ -29,7 +29,6 @@ never reaches workflow history (R7, D3).
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import hashlib
 import uuid
 from dataclasses import dataclass
@@ -100,34 +99,20 @@ class IngestionActivities:
         raw = f"{PROCESSING_VERSION}|{self.max_chunk_chars}|{self.max_chunk_count}"
         return hashlib.sha256(raw.encode()).hexdigest()[:16]
 
-    async def _mark_failed(
-        self, knowledge_base_id: str, ingestion_job_id: str, reason: str
-    ) -> None:
-        """Settle a failing job by compare-and-set (R8, R9). No-op once terminal."""
-        kb = uuid.UUID(knowledge_base_id)
-        job_id = uuid.UUID(ingestion_job_id)
-        async with self.db.session() as session:
-            uow = KnowledgeBaseUnitOfWork.open(session, kb)
-            # CAS from queued/processing only, so a concurrent cancel/ready wins.
-            await set_job_state(
-                uow,
-                job_id=job_id,
-                from_states=frozenset({JobState.QUEUED, JobState.PROCESSING}),
-                to_state=JobState.FAILED,
-                error=reason,
-            )
-            await uow.commit()
-
     async def _guard(self, knowledge_base_id: str, ingestion_job_id: str, body: Any) -> None:
-        """Await the body, settling the job observably before re-raising.
+        """Await the body, re-raising a content-free error on failure.
 
-        On an activity failure the job moves to ``failed`` with a short reason (R8/R9)
-        and a content-free :class:`ApplicationError` is raised so the payload never
-        enters workflow history (R7, D3); the error carries the original type name as
-        its ``type`` so the workflow's non-retryable list still matches it. A
-        cancellation (a Temporal cancel of the workflow) propagates untouched - the
-        service has already recorded ``cancelled`` - and is left for the worker to
-        unwind.
+        On an activity failure a content-free :class:`ApplicationError` is raised so
+        the payload never enters workflow history (R7, D3); it carries the original
+        type name as its ``type`` so the workflow's non-retryable list still matches.
+
+        The job state is deliberately NOT written here: a *retryable* failure must
+        leave the job ``processing`` (a mid-flight job reports processing, R9), and
+        only a terminal workflow failure sets ``failed`` (via ``finalize_failure``),
+        so a retried job never misreports ``failed`` nor strands a stale ``error`` on
+        an eventual ``ready`` (notes.md#d3 scopes ``failed`` to start errors).
+        A cancellation propagates untouched - the service has already recorded
+        ``cancelled`` (R8).
         """
         try:
             await body
@@ -135,8 +120,6 @@ class IngestionActivities:
             raise
         except Exception as exc:
             qualname = f"{type(exc).__module__}.{type(exc).__qualname__}"
-            with contextlib.suppress(Exception):
-                await self._mark_failed(knowledge_base_id, ingestion_job_id, type(exc).__name__)
             # Do not chain the original (its message may carry payload bytes); record
             # only the type name, and preserve retryability via the error type.
             raise ApplicationError(
