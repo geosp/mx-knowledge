@@ -6,7 +6,7 @@ branch: feat/4-foundational-api-lexical-retrieval
 base: fcef682194c90eb11d9239ecf145b24dacf1c0d7
 delivers: [R1, R5, R6, R8, R10, R11, R12, R15, R16, R3]
 design_review: { status: passed, rounds: 4, last: 2026-12-08 }
-impl_review: { status: none, rounds: 0, last: null }
+impl_review: { status: changes-requested, rounds: 1, last: 2026-12-09 }
 approved: 2026-12-08
 ---
 

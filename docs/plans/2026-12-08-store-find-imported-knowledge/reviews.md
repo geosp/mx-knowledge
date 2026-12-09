@@ -351,3 +351,19 @@ All three round-3 Majors were independently re-checked and confirmed closed, not
 | S4-6 | Nit | Scope | R4/D6 | `config_hash` folds in `max_chunk_count`, so cap-only config drift yields a spurious new version | accepted: harmless pre-reprocess-endpoint (round-2 N-3) |
 
 Status: all three reviewers completed; no Blocker or Major; the three round-3 Majors confirmed closed and the retained Nit fixed, with three new Nits fixed (`0282c79`, `8e1161a`, `5bf5846`) and the rest accepted with reasons or carried (all previously recorded). Offline suite 96 passed; integration suite 39 passed (live Postgres + Temporal test-server); image build smoke verified live. No new Majors → **converged**. `impl_review.status` → passed; `rounds` → 4; phase status → impl-reviewed.
+
+## 2026-12-09 · impl-review · phase 03 · round 1 · changes-requested
+Diff base `fcef682194c90eb11d9239ecf145b24dacf1c0d7` → review commit `ac57ae01ce6644340ddcf04e9c31a34d968c308c` (clean tree; profile `small` → contract lens only). Mechanical check: `plan-tool check` 0 errors / 0 warnings; 0 unticked tasks; every delivered requirement has scenarios and is defined in plan.md. Reviewer status: Contract ✅ completed (report: `docs/reviews/2026-12-08-store-find-imported-knowledge/raw/impl-review-03-contract-r1.md`). Verdict FAIL per gate rule 5 (one open Major; the reviewer's own PASS label is advisory over that rule).
+
+| ID | Sev | Lens | Concern | Finding (one line) | Proposed action | Resolution |
+| --- | --- | --- | --- | --- | --- | --- |
+| P03-M1 | Major | Contract | D7/R10 | `/ready` runs `SELECT 1` inside the route handler — the only SQL outside a service in the slice | Introduce a readiness service callable without FastAPI; handler delegates; test the service directly | open |
+| P03-N1 | Nit | Contract | R15/D6 | `"ready"` literal duplicated in `lexical.py:116` + `models.py:112` instead of one owner over `JobState.READY` | Fix: shared `is_ready()` over the enum | open |
+| P03-N2 | Nit | Contract | rollout | `/ready` 503 branch untested | Fix: offline test with a SessionProvider whose `session()` raises → 503 one-shape | open |
+| P03-N3 | Nit | Contract | R15 | readiness predicate encoded twice (SQL + `searchable` flag) | Fix with P03-N1's shared predicate | open |
+| P03-N4 | Nit | Contract | R8/R10 | `StartFailedError → 500 start_failed` HTTP mapping never driven through HTTP | Fix: API test with a start-failing client → 500 + job marked failed + one error shape | open |
+| P03-N5 | Nit | Contract | R11 | no dedicated negative assertion for "no inference client constructed" | Contest/accept: zero inference surface ships; dependency set + TEXT path asserted structurally by absence | open |
+| P03-N6 | Nit | Contract | R16 | `accepted_content_types` could be widened to a reserved type, routing it to TEXT (storing raw bytes) | Fix: settings validator restricting the list to text media types | open |
+| P03-N7 | Nit | Contract | task 3.1/3.2 | `call()` HTTP helper duplicated between the two stdlib demo scripts | Contest/accept: demos are deliberately self-contained per-record executables | open |
+
+Status: one open Major + Nits → `impl_review.status: changes-requested`, rounds: 1. Awaiting the engineer's fix decisions.
