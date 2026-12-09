@@ -224,8 +224,15 @@ jobs:
             Apache-2.0, MIT, MIT-0, BSD-2-Clause, BSD-3-Clause, ISC, PSF-2.0, Python-2.0,
             MPL-2.0, Unlicense, 0BSD, CC0-1.0, Zlib, MIT-CMU, PostgreSQL
           # typing-extensions (pulled in by mypy) is PSF-licensed, but GitHub's
-          # license data adds GPL-1.0-or-later to it.
-          allow-dependencies-licenses: pkg:pypi/typing-extensions
+          # license data adds GPL-1.0-or-later to it. protobuf + types-protobuf
+          # (pulled in by temporalio) are BSD-3-Clause, already allowed, but
+          # GitHub's license data composites in a scancode reference license
+          # ("BSD-3-Clause AND LicenseRef-scancode-protobuf") the allowlist can't
+          # match; same package-exception pattern.
+          allow-dependencies-licenses: >-
+            pkg:pypi/typing-extensions
+            pkg:pypi/protobuf
+            pkg:pypi/types-protobuf
           # asyncpg (SQLAlchemy's async Postgres driver) is under the PostgreSQL
           # License, whose SPDX id is PostgreSQL.
 

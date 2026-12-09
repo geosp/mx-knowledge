@@ -2,7 +2,7 @@
 
 Reviewed committed diff `b684dc2353605beb05a67488e3a2a0d42900cffd..c895d6761725b14f86ff77e6b10faa05f12a9dd2`. HEAD matched the pinned revision, and `git status --porcelain` was empty before review. All three lenses completed against the specified intent inputs; prior review records supplied finding IDs only. No source changes were made.
 
-Saved report: [Markdown](/tmp/mx-knowledge-impl-review-c895d676.md).
+Saved report: /tmp/mx-knowledge-impl-review-c895d676.md (reviewer scratch path; a copy is this file in `docs/reviews/.../raw/`).
 
 Validation: **96 offline tests passed; 35 integration tests deselected**. Mypy, Ruff lint, Ruff formatting, and diff whitespace checks passed. Docker socket access was denied, so no container build or service-backed suite was run. Two cancellation interleavings were reproduced using the real mapped `IngestionJob`, unit of work, and CAS helper over in-memory SQLite with an asynchronous session facade. Installed SQLAlchemy source confirms the relevant identity-map synchronization behavior; these probes do not replace PostgreSQL/Temporal integration tests.
 
