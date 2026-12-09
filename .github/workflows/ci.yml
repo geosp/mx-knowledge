@@ -79,9 +79,9 @@ jobs:
         run: uv run pytest
       # Service-backed tests: Postgres + SeaweedFS. --wait blocks until the
       # containers' healthchecks pass; a service that never becomes healthy makes
-      # the integration tests fail, never silently skip (R14). The Temporal
-      # time-skipping test server joins this job in Phase 02, with the first
-      # Temporal integration test that would use it.
+      # the integration tests fail, never silently skip (R14). Temporal-backed tests
+      # use the SDK's self-managed ephemeral time-skipping test server (pinned to the
+      # locked temporalio version), so they need no CI service container here.
       - name: Start service containers
         run: docker compose -f docker/ci-services.yml up -d --wait
       - name: Integration tests

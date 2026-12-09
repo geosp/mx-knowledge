@@ -18,6 +18,7 @@ from typing import Any
 
 import pytest
 from sqlalchemy import func, select, text
+from sqlalchemy import update as sa_update
 from temporalio.client import WorkflowFailureError
 from temporalio.exceptions import ApplicationError
 from temporalio.testing import WorkflowEnvironment
@@ -505,8 +506,6 @@ def test_finalize_settles_a_processing_job_to_failed(db_url: str, fresh_schema: 
     # finalize activity settles a `processing` job to `failed` - it is never stranded.
     # The end-to-end workflow-failure path is exercised by the over-cap test; this
     # pins the settle activity directly and deterministically.
-    from sqlalchemy import update as sa_update
-
     async def run() -> None:
         async with _provider(db_url) as provider:
             store = InMemoryBlobStore()
@@ -660,6 +659,51 @@ def test_start_failure_marks_failed_then_retry_reattempts(db_url: str, fresh_sch
                 content_type="text/plain",
             )
             assert client.calls == 2  # same-key retry of a failed row re-attempts
+
+    asyncio.run(run())
+
+
+def test_stale_queued_claim_is_resurrected_by_same_key_retry(
+    db_url: str, fresh_schema: str
+) -> None:
+    # F-1/R8/D3: a crash-before-start `queued` row (older than the staleness window)
+    # is resurrected by a same-key retry that re-attempts the start.
+    async def run() -> None:
+        async with _provider(db_url) as provider:
+            store = InMemoryBlobStore()
+            client = _NoopClient()
+            service = IngestionService(
+                db=provider,
+                store=store,
+                client=client,
+                task_queue="q",  # type: ignore[arg-type]
+            )
+            kb = await _make_kb(provider)
+            first = await service.stage_and_start(
+                knowledge_base_id=str(kb),
+                idempotency_key="orphan",
+                data=b"crashed before start",
+                content_type="text/plain",
+            )
+            assert first.started is True
+            assert client.calls == 1
+            # Backdate the row past STALE_START_WINDOW to simulate a lost start.
+            async with provider.session() as session:
+                await session.execute(
+                    text(
+                        "UPDATE ingestion_job SET created_at = now() - interval '10 minutes' "
+                        "WHERE id = :id"
+                    ).bindparams(id=first.job_id)
+                )
+                await session.commit()
+            second = await service.stage_and_start(
+                knowledge_base_id=str(kb),
+                idempotency_key="orphan",
+                data=b"crashed before start",
+                content_type="text/plain",
+            )
+            assert second.started is True  # the stale claim was resurrected
+            assert client.calls == 2
 
     asyncio.run(run())
 

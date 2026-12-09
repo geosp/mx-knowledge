@@ -131,12 +131,12 @@ A regression test proves a query for one base cannot return another base's chunk
 
 ### R13 · Ordinary tests need no GPU and use fakes
 
-Ordinary tests need no GPU. Offline unit tests use the in-memory object-store fake and need no network; DB- and Temporal-backed integration tests run against managed services (Postgres, SeaweedFS, and a pinned Temporal test server), split from the offline tests by pytest markers.
+Ordinary tests need no GPU. Offline unit tests use the in-memory object-store fake and need no network; DB- and Temporal-backed integration tests run against managed services (Postgres, SeaweedFS) plus the Temporal SDK's self-managed ephemeral time-skipping test server (pinned transitively to the locked `temporalio` version), split from the offline tests by pytest markers.
 - **Given** a machine with no GPU, **when** the offline unit suite runs, **then** it passes with no network.
 
 ### R14 · CI runs the service-backed tests
 
-The CI test job provides Postgres and SeaweedFS services and a pinned/cached Temporal test-server, and runs the integration marker set; adding a new required job also updates `ci_gate.py`'s required list and its test.
+The CI test job provides Postgres and SeaweedFS services and runs the integration marker set; Temporal-backed tests use the Temporal SDK's self-managed ephemeral time-skipping test server (downloaded and driven per test, pinned to the locked `temporalio` version) rather than a CI service, so a missing dependency fails the run rather than silently skipping. Adding a new required job also updates `ci_gate.py`'s required list and its test.
 - **Given** a push, **when** CI runs, **then** the DB-integration, isolation, and storage-contract tests execute (not silently skipped).
 
 ### R15 · Lexical search returns verifiable evidence
@@ -243,4 +243,5 @@ Implement lexical search now as one concrete ranked-result service; introduce th
 ## Decision log
 
 <!-- One dated line per change made after approval. -->
-- 2026-12-09 (Phase 01, task 5.2): The Temporal time-skipping test server is **not** added to the CI test job yet. Phase 01 has no Temporal integration test to use it, so an unused service would be unverifiable; it joins the job in Phase 02 with the first Temporal integration test. Postgres + SeaweedFS service containers are wired now, and the `integration` marker split + `-m integration` CI run are in place.
+- 2026-12-09 (Phase 01, task 5.2): The Temporal time-skipping test server is **not** added to the CI test job yet. Phase 01 has no Temporal integration test to use it, so an unused service would be unverifiable. Postgres + SeaweedFS service containers are wired now, and the `integration` marker split + `-m integration` CI run are in place.
+- 2026-12-09 (Phase 02): The Phase 02 Temporal integration tests use the Temporal SDK's self-managed **ephemeral time-skipping test server** (`WorkflowEnvironment.start_time_skipping`), downloaded and driven per test and pinned transitively to the locked `temporalio` version — not a CI service container. This supersedes the Phase 01 expectation that a dedicated test-server "joins the job in Phase 02"; the CI `tests` job still wires only Postgres + SeaweedFS. A dedicated, network-free cached test-server is a CI-hardening follow-up if the runtime download ever proves a bottleneck.
