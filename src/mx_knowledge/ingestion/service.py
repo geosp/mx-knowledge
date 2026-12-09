@@ -147,6 +147,27 @@ class IngestionService:
             return StartOutcome(job_id=job.id, state=job.state, started=launched)
         return StartOutcome(job_id=job.id, state=job.state, started=False)
 
+    async def get_job(self, *, knowledge_base_id: str, job_id: str) -> IngestionJob | None:
+        """One scoped job row by id, or ``None`` if absent from this base (R1, task 1.1)."""
+        kb = uuid.UUID(knowledge_base_id)
+        async with self._db.session() as session:
+            uow = KnowledgeBaseUnitOfWork.open(session, kb)
+            return await uow.get(IngestionJob, uuid.UUID(job_id))
+
+    async def cancel_job_by_id(self, *, knowledge_base_id: str, job_id: str) -> str | None:
+        """Cancel a job addressed by its stable id (the API's resource id), or ``None``.
+
+        The durable cancellation is keyed on the job's idempotency key (that is the
+        workflow id's namespace), so the row is looked up first inside the scope;
+        cancellation then runs through :meth:`cancel_job`, the one CAS path (R8).
+        """
+        job = await self.get_job(knowledge_base_id=knowledge_base_id, job_id=job_id)
+        if job is None:
+            return None
+        return await self.cancel_job(
+            knowledge_base_id=knowledge_base_id, idempotency_key=job.idempotency_key
+        )
+
     async def cancel_job(self, *, knowledge_base_id: str, idempotency_key: str) -> str:
         """Cancel a queued/processing/failed ingestion and record it observably (R8).
 

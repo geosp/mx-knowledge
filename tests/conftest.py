@@ -23,6 +23,8 @@ from typing import Any
 import pytest
 from alembic import command
 from alembic.config import Config
+from sqlalchemy import func, select
+from sqlalchemy import update as sa_update
 
 from mx_knowledge.config import get_settings
 from mx_knowledge.persistence.db import SessionProvider, make_engine, make_session_factory
@@ -30,6 +32,7 @@ from mx_knowledge.persistence.models import (
     Artifact,
     ContentChunk,
     ContentVersion,
+    IngestionJob,
     KnowledgeBase,
     KnowledgeItem,
     Source,
@@ -132,3 +135,82 @@ async def _seed_item(
             "version": version.id,
             "chunk": chunk.id,
         }
+
+
+async def _seed_searchable_item(
+    provider: SessionProvider,
+    kb_id: uuid.UUID,
+    text: str,
+    config_hash: str,
+    *,
+    job_state: str | None = "ready",
+) -> dict[str, Any]:
+    """Seed the chain like ``_seed_item`` plus the ingestion job that owns the version.
+
+    ``content_version.ingestion_job_id`` is set to a job row in ``job_state`` (pass
+    ``None`` for a version no job owns), so the readiness predicate of R15
+    (``state == 'ready'``) can be exercised directly through data, and the chunk
+    spans the whole text as one offset-anchored chunk (R3).
+    """
+    job_id: uuid.UUID | None = None
+    if job_state is not None:
+        job = IngestionJob(
+            knowledge_base_id=kb_id,
+            idempotency_key=f"seed-{uuid.uuid4()}",
+            state=job_state,
+            content_type="text/plain",
+            storage_key=BlobRef.from_bytes(text.encode()).key,
+            checksum=BlobRef.from_bytes(text.encode()).checksum,
+            size_bytes=len(text.encode()),
+        )
+        async with provider.session() as session:
+            session.add(job)
+            await session.commit()
+            job_id = job.id
+
+    seed = await _seed_item(provider, kb_id, text, config_hash)
+    if job_id is not None:
+        async with provider.session() as session:
+            await session.execute(
+                sa_update(ContentVersion)
+                .where(ContentVersion.id == seed["version"])
+                .values(ingestion_job_id=job_id)
+            )
+            await session.commit()
+    return {**seed, "job": job_id}
+
+
+async def _counts(provider: SessionProvider, kb: uuid.UUID) -> dict[str, int]:
+    """Row counts per model for one base (shared by spine and API tests)."""
+    async with provider.session() as session:
+        out: dict[str, int] = {}
+        for model in (Artifact, ContentChunk, ContentVersion, KnowledgeItem):
+            out[model.__tablename__] = int(
+                await session.scalar(
+                    select(func.count()).select_from(model).where(model.knowledge_base_id == kb)
+                )
+                or 0
+            )
+        return out
+
+
+class _NoopClient:
+    """Counts Temporal starts; ``cancel`` is counted (P02-R3-M1/M2).
+
+    A stand-in for ``temporalio.client.Client`` on the service boundary: the
+    stage-and-start path and the cancellation best-effort cancel are exercised
+    without a Temporal server (DB-side CAS outcomes still run for real).
+    """
+
+    def __init__(self) -> None:
+        self.calls = 0
+        self.cancels = 0
+
+    async def start_workflow(self, *args: object, **kwargs: object) -> None:
+        self.calls += 1
+
+    def get_workflow_handle(self, wid: str) -> _NoopClient:
+        return self
+
+    async def cancel(self) -> None:
+        self.cancels += 1

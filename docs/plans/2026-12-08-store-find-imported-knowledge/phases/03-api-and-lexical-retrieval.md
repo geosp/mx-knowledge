@@ -1,9 +1,9 @@
 ---
 phase: 3
 title: Foundational API and lexical retrieval
-status: approved
-branch: null
-base: null
+status: in-progress
+branch: feat/4-foundational-api-lexical-retrieval
+base: fcef682194c90eb11d9239ecf145b24dacf1c0d7
 delivers: [R1, R5, R6, R8, R10, R11, R12, R15, R16, R3]
 design_review: { status: passed, rounds: 4, last: 2026-12-08 }
 impl_review: { status: none, rounds: 0, last: null }
@@ -20,13 +20,13 @@ A versioned REST API exposes the slice end to end — create a knowledge base, i
 
 ### 1. Application services and API surface
 
-- [ ] 1.1 Application services for knowledge-base, ingestion, item/chunk, and search operations (business logic out of handlers) (R10, D7). Verify: services callable without FastAPI.
+- [x] 1.1 Application services for knowledge-base, ingestion, item/chunk, and search operations (business logic out of handlers) (R10, D7). Verify: services callable without FastAPI.
 - [ ] 1.2 FastAPI routers `/v1/knowledge-bases`, `/v1/ingestions` (+ `/{id}` status, `/{id}/cancel`), `/v1/knowledge-items` (+ `/versions`, `/chunks`), `/v1/search`, `/health`, `/ready`; add the **API service** image to the Compose stack now that route code exists; typed request/response models, consistent error shape, correct status codes, pagination, bounded result counts (R10); enforce the R16 request-body size limit and content-type validation on `/v1/ingestions` (413 oversize, 415 unsupported type); the `POST /v1/ingestions` path re-verifies end-to-end that a duplicate idempotency key returns the existing job and that the first `put` registered the artifact (R5, R6, R16, D7). Verify: OpenAPI generated; per-endpoint contract tests including 413, 415, and the duplicate-POST existing-job response.
 - [ ] 1.3 Every request carries an explicit knowledge-base context down to the repository (R1). Verify: cross-base access returns not-found; R12 isolation test green through the API.
 
 ### 2. Retrieval
 
-- [ ] 2.1 Lexical search over the FTS index restricted to chunks whose `content_version` was produced by an ingestion job in state `ready` (join via `content_version.ingestion_job_id`), bounded and stably ordered with a deterministic tiebreaker on `content_chunk.id` (not `ts_rank` ties), returning chunk text + knowledge-item/content-version ids + source span (R15, R3, R9). Verify: English relevance fixtures check ordering + evidence fields; a fixture asserts a version whose job is not `ready` returns no hits.
+- [x] 2.1 Lexical search over the FTS index restricted to chunks whose `content_version` was produced by an ingestion job in state `ready` (join via `content_version.ingestion_job_id`), bounded and stably ordered with a deterministic tiebreaker on `content_chunk.id` (not `ts_rank` ties), returning chunk text + knowledge-item/content-version ids + source span (R15, R3, R9). Verify: English relevance fixtures check ordering + evidence fields; a fixture asserts a version whose job is not `ready` returns no hits.
 - [ ] 2.2 Implement lexical search as one concrete ranked-result service (D10); the per-retriever + fusion seam and unweighted RRF (k=60) arrive with the retrieval plan, not here. Verify: the service returns a ranked list the API consumes; no fusion stub ships.
 
 ### 3. Demonstration and docs

@@ -24,7 +24,7 @@ from temporalio.exceptions import ApplicationError
 from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import Replayer, Worker
 
-from conftest import _make_kb, _provider
+from conftest import _counts, _make_kb, _NoopClient, _provider
 from mx_knowledge.activities.ingestion import IngestionActivities
 from mx_knowledge.config import IngestionSettings
 from mx_knowledge.ingestion.contract import (
@@ -44,7 +44,6 @@ from mx_knowledge.persistence.models import (
     ContentChunk,
     ContentVersion,
     IngestionJob,
-    KnowledgeItem,
 )
 from mx_knowledge.persistence.repository import KnowledgeBaseUnitOfWork
 from mx_knowledge.storage.blobstore import UnavailableError
@@ -112,19 +111,6 @@ async def _spine(
 
 async def _await_workflow(client: Any, kb: uuid.UUID, key: str) -> None:
     await client.get_workflow_handle(workflow_id(kb, key)).result()
-
-
-async def _counts(provider: SessionProvider, kb: uuid.UUID) -> dict[str, int]:
-    async with provider.session() as session:
-        out: dict[str, int] = {}
-        for model in (Artifact, ContentChunk, ContentVersion, KnowledgeItem):
-            out[model.__tablename__] = int(
-                await session.scalar(
-                    select(func.count()).select_from(model).where(model.knowledge_base_id == kb)
-                )
-                or 0
-            )
-        return out
 
 
 async def _job_state(provider: SessionProvider, kb: uuid.UUID, key: str) -> str:
@@ -1258,23 +1244,6 @@ def test_idempotency_key_length_is_validated(db_url: str, fresh_schema: str) -> 
                 )
 
     asyncio.run(run())
-
-
-class _NoopClient:
-    """Counts starts; a workflow handle's ``cancel`` is counted (P02-R3-M1/M2)."""
-
-    def __init__(self) -> None:
-        self.calls = 0
-        self.cancels = 0
-
-    async def start_workflow(self, *args: object, **kwargs: object) -> None:
-        self.calls += 1
-
-    def get_workflow_handle(self, wid: str) -> _NoopClient:
-        return self
-
-    async def cancel(self) -> None:
-        self.cancels += 1
 
 
 async def _job_count(provider: SessionProvider, kb: uuid.UUID) -> int:
