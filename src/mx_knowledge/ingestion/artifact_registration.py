@@ -33,6 +33,10 @@ async def register_artifact(
     uow: KnowledgeBaseUnitOfWork, store: BlobStore, *, data: bytes, content_type: str
 ) -> Artifact:
     # 1. put is idempotent (content-addressed) and runs OUTSIDE any DB txn (d2).
+    #    follow-up (Phase 02, D3/d2): the byte `put` moves to the ingestion
+    #    application service (it stages bytes and passes the resulting
+    #    sha256/<hex> ref into the workflow); this function then becomes the
+    #    activity's row-registration half, receiving the ref instead of the bytes.
     ref = await store.put(data)
 
     # 2. Convergent pending-row insert: a concurrent upload whose insert loses

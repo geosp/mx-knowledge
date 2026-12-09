@@ -126,7 +126,13 @@ class KnowledgeItem(KnowledgeBaseScopedMixin, UUIDPkMixin, TimestampMixin, Base)
 
 
 class ContentVersion(KnowledgeBaseScopedMixin, UUIDPkMixin, TimestampMixin, Base):
-    """An immutable, checksummed version of an item's normalized text (R4, D6)."""
+    """An immutable, checksummed version of an item's normalized text (R4, D6).
+
+    follow-up (Phase 02 writer, R4): nothing writes a ContentVersion yet, so
+    "never mutated" holds by absence of mutation code; the write-side guard (no
+    UPDATE path for a committed version) belongs to the Phase 02 ingestion writer
+    that first creates versions.
+    """
 
     __tablename__ = "content_version"
     __table_args__ = (
@@ -188,6 +194,9 @@ class ContentChunk(KnowledgeBaseScopedMixin, UUIDPkMixin, TimestampMixin, Base):
     # A text-search configuration is a plain name (e.g. "english"); it is chosen
     # per knowledge base and copied onto each chunk row at write time (d1). The
     # trigger reads this column (coalescing to 'english') to build the vector.
+    # follow-up (Phase 02 writer, d1): the writer will set this from the base's
+    # language; until then the caller supplies it and the trigger defaults to
+    # 'english' when it is null.
     regconfig: Mapped[str | None] = mapped_column(Text)
 
     # Optional native-unit span (page/timestamp/byte); never fabricated (R3).
