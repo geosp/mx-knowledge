@@ -1,12 +1,12 @@
 ---
 phase: 1
 title: Persistence and storage foundation
-status: in-progress
+status: impl-reviewed
 branch: docs/store-find-imported-knowledge-plan
 base: 6ebba7e6a1852c027bd5850d8f13372e03436925
 delivers: [R1, R2, R4, R5, R13, R14]
 design_review: { status: passed, rounds: 4, last: 2026-12-08 }
-impl_review: { status: changes-requested, rounds: 1, last: 2026-12-09 }
+impl_review: { status: passed, rounds: 2, last: 2026-12-09 }
 approved: 2026-12-08
 ---
 
