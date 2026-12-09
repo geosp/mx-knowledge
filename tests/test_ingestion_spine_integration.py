@@ -135,6 +135,14 @@ async def _job_state(provider: SessionProvider, kb: uuid.UUID, key: str) -> str:
         return job.state
 
 
+async def _job_error(provider: SessionProvider, kb: uuid.UUID, key: str) -> str | None:
+    async with provider.session() as session:
+        uow = KnowledgeBaseUnitOfWork.open(session, kb)
+        job = await uow.find(IngestionJob, idempotency_key=key)
+        assert job is not None
+        return job.error
+
+
 def test_end_to_end_text_ingestion_is_durable_searchable_and_llm_free(
     db_url: str, fresh_schema: str
 ) -> None:
@@ -354,6 +362,52 @@ def test_activity_failure_message_carries_no_payload(db_url: str, fresh_schema: 
             # The retryable type is preserved for the workflow's non-retryable list.
             assert err.type == "mx_knowledge.storage.blobstore.UnavailableError"
             assert err.non_retryable is False
+
+    asyncio.run(run())
+
+
+def test_single_retriable_activity_error_leaves_job_processing(
+    db_url: str, fresh_schema: str
+) -> None:
+    # M-A/R9: a single RETRIABLE activity error must not flip the observable job to
+    # `failed`. A transient store `stat` failure during register leaves the job
+    # `processing` (register's CAS committed) with no stale `error`; only a terminal
+    # workflow failure (finalize_failure) settles `failed`, so a job that will succeed
+    # on retry never misreports failure nor strands a reason on an eventual `ready`.
+    class _FlakyStatStore(InMemoryBlobStore):
+        def __init__(self) -> None:
+            super().__init__()
+            self.stat_calls = 0
+
+        async def stat(self, ref: Any) -> Any:
+            self.stat_calls += 1
+            if self.stat_calls == 1:
+                raise UnavailableError("stat transient")
+            return await super().stat(ref)
+
+    async def run() -> None:
+        async with _provider(db_url) as provider:
+            store = _FlakyStatStore()
+            service = IngestionService(
+                db=provider,
+                store=store,
+                client=_NoopClient(),
+                task_queue="q",  # type: ignore[arg-type]
+            )
+            kb = await _make_kb(provider)
+            outcome = await service.stage_and_start(
+                knowledge_base_id=str(kb),
+                idempotency_key="retriable-1",
+                data=b"single retriable error content",
+                content_type="text/plain",
+            )
+            activities = _default_activities(provider, store)
+            with pytest.raises(ApplicationError) as excinfo:
+                await activities.register_artifact(str(kb), str(outcome.job_id))
+            err = excinfo.value
+            assert err.non_retryable is False  # a transient store error is retriable
+            assert await _job_state(provider, kb, "retriable-1") == "processing"
+            assert await _job_error(provider, kb, "retriable-1") is None
 
     asyncio.run(run())
 
@@ -608,6 +662,8 @@ def test_store_stat_failure_converges_on_retry(db_url: str, fresh_schema: str) -
                     )
                     await service._client.get_workflow_handle(workflow_id(kb, "flaky-1")).result()
                     assert await _job_state(provider, kb, "flaky-1") == "ready"
+                    # M-A: a recovered job must not carry a stale failure reason.
+                    assert await _job_error(provider, kb, "flaky-1") is None
                     counts = await _counts(provider, kb)
                     assert counts["artifact"] == 1  # converged, single present row
             finally:
@@ -659,6 +715,58 @@ def test_start_failure_marks_failed_then_retry_reattempts(db_url: str, fresh_sch
                 content_type="text/plain",
             )
             assert client.calls == 2  # same-key retry of a failed row re-attempts
+
+    asyncio.run(run())
+
+
+def test_transient_put_failure_marks_failed_and_retry_reattempts(
+    db_url: str, fresh_schema: str
+) -> None:
+    # M-B/R5/R8/D3: a transient `store.put` failure during stage-and-start is treated
+    # like a start error - the still-`queued` job is marked `failed` and StartFailedError
+    # is raised - so a same-key retry re-attempts the put rather than stranding a
+    # `queued` row with no blob and no workflow.
+    class _FlakyPutStore(InMemoryBlobStore):
+        def __init__(self) -> None:
+            super().__init__()
+            self.put_calls = 0
+
+        async def put(self, data: bytes) -> Any:
+            self.put_calls += 1
+            if self.put_calls == 1:
+                raise UnavailableError("put transient")
+            return await super().put(data)
+
+    async def run() -> None:
+        async with _provider(db_url) as provider:
+            store = _FlakyPutStore()
+            client = _NoopClient()
+            service = IngestionService(
+                db=provider,
+                store=store,
+                client=client,
+                task_queue="q",  # type: ignore[arg-type]
+            )
+            kb = await _make_kb(provider)
+            with pytest.raises(StartFailedError):
+                await service.stage_and_start(
+                    knowledge_base_id=str(kb),
+                    idempotency_key="putfail-1",
+                    data=b"content staged on retry",
+                    content_type="text/plain",
+                )
+            assert await _job_state(provider, kb, "putfail-1") == "failed"
+            assert store.put_calls == 1
+            # Same-key retry re-attempts: put succeeds on attempt 2 and the workflow starts.
+            second = await service.stage_and_start(
+                knowledge_base_id=str(kb),
+                idempotency_key="putfail-1",
+                data=b"content staged on retry",
+                content_type="text/plain",
+            )
+            assert second.started is True
+            assert store.put_calls == 2
+            assert client.calls == 1  # launched on the retry, not the failed first call
 
     asyncio.run(run())
 
