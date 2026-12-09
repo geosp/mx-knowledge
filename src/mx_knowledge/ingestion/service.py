@@ -19,7 +19,11 @@ and guarantees (D3, d3):
    unreferenced blob (R5). ``WorkflowAlreadyStartedError`` is benign.
 
 Cancellation and every job-state change go through the compare-and-set helper, so a
-concurrent completion can never be overwritten (R8/R9, decision-log 2026-12-09).
+concurrent completion can never be overwritten (R8/R9, decision-log 2026-12-09). The
+cancellation compare-and-set covers every nonterminal source (``queued``/``processing``/
+``failed``) and is evaluated against the committed row, not the pre-read; the Temporal
+cancel is requested only when the compare-and-set won, and a lost one reports the
+committed state through a fresh scalar read (round 3, P02-R3-M1/M2).
 """
 
 from __future__ import annotations
@@ -144,13 +148,27 @@ class IngestionService:
         return StartOutcome(job_id=job.id, state=job.state, started=False)
 
     async def cancel_job(self, *, knowledge_base_id: str, idempotency_key: str) -> str:
-        """Cancel a running/queued ingestion and record it observably (R8).
+        """Cancel a queued/processing/failed ingestion and record it observably (R8).
 
-        The transition to ``cancelled`` is a compare-and-set from ``queued``/
-        ``processing`` only, so a concurrent ``ready`` is never overwritten; the
-        activity commits its content only when it wins its own ``processing -> ready``
-        flip, so a cancelled job leaves no committed-but-unsearchable version (R8/R15).
-        A Temporal cancel is then requested best-effort. A terminal job is untouched.
+        The transition to ``cancelled`` is one compare-and-set from every legal
+        nonterminal source (``queued``/``processing``/``failed``), evaluated against
+        the **committed** row at UPDATE time - never the pre-read. A same-key retry
+        that moves ``failed -> processing`` mid-cancel therefore cannot slip between
+        the read and the write: whichever transition commits first wins, and the job
+        always settles terminal (P02-R3-M1). A ``failed`` job that is cancelled with
+        no retry running also settles ``cancelled`` - cancel means "abort everything
+        under this key" (decision-log 2026-12-09).
+
+        If the compare-and-set loses, the committed row left every source state (a
+        concurrent completion won); the response reports that committed state through
+        a fresh scoped scalar read, because a zero-row update still rewrites the
+        identity-mapped entity to the value it tried to write (P02-R3-M2). The
+        Temporal cancel is requested **only when the CAS won**: losing means the run
+        settled (``ready``) or a concurrent cancel owns the outcome, and a cancel
+        request must never interrupt a run this call did not settle. The DB is
+        authoritative either way: the activity commits its content only when it wins
+        its own ``processing -> ready`` flip, so a cancelled run cannot publish
+        searchable content (R8/R15).
         """
         kb = uuid.UUID(knowledge_base_id)
         async with self._db.session() as session:
@@ -158,27 +176,28 @@ class IngestionService:
             job = await uow.find(IngestionJob, idempotency_key=idempotency_key)
             if job is None:
                 return "unknown"
-            reported = job.state
-            if JobState(job.state) in (JobState.QUEUED, JobState.PROCESSING):
-                won = await set_job_state(
-                    uow,
-                    job_id=job.id,
-                    from_states=frozenset({JobState.QUEUED, JobState.PROCESSING}),
-                    to_state=JobState.CANCELLED,
+            won = await set_job_state(
+                uow,
+                job_id=job.id,
+                from_states=frozenset({JobState.QUEUED, JobState.PROCESSING, JobState.FAILED}),
+                to_state=JobState.CANCELLED,
+            )
+            await uow.commit()
+            if won:
+                reported = JobState.CANCELLED.value
+            else:
+                # Lost the compare-and-set: report the committed state, read past the
+                # identity map (the zero-row update dirtied the cached entity).
+                committed = await uow.find_column(
+                    IngestionJob.state, idempotency_key=idempotency_key
                 )
-                await uow.commit()
-                if won:
-                    reported = JobState.CANCELLED.value
-                else:
-                    # Lost the compare-and-set: a concurrent completion won; report the
-                    # committed state rather than assume it.
-                    after = await uow.find(IngestionJob, idempotency_key=idempotency_key)
-                    reported = after.state if after is not None else reported
-        # Best-effort Temporal cancel (namespaced id). The DB is authoritative; if the
-        # run continues, its ready flip and content commit are gated on the job still
-        # being `processing`, so a cancelled run cannot publish searchable content.
-        with contextlib.suppress(Exception):
-            await self._client.get_workflow_handle(workflow_id(kb, idempotency_key)).cancel()
+                reported = committed if isinstance(committed, str) else job.state
+        if won:
+            # Best-effort Temporal cancel (namespaced id), only for the run this call
+            # settled: its workflow raises CancelledError and never finalizes, so this
+            # is the only force that stops a mid-flight or just-re-registered run.
+            with contextlib.suppress(Exception):
+                await self._client.get_workflow_handle(workflow_id(kb, idempotency_key)).cancel()
         return reported
 
     @staticmethod

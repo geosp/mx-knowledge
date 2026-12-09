@@ -520,6 +520,203 @@ def test_cancellation_reaches_cancelled_and_keeps_committed_rows(
     asyncio.run(run())
 
 
+def test_cancel_during_failed_retry_registration_settles_cancelled(
+    db_url: str, fresh_schema: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # P02-R3-M1: a same-key retry re-attempts a `failed` row, and the retried run's
+    # register commits `processing` via its CAS. A cancel whose row read happened
+    # BEFORE that commit must still settle the job: the cancellation CAS is
+    # evaluated against the committed row - never the stale pre-read - so it wins
+    # from `processing`, and the Temporal cancel still interrupts the retried run.
+    # Pre-fix this stranded the job: the pre-read said `failed`, the DB transition
+    # was skipped, and the fired Temporal cancel left `processing` with no run and
+    # no finalizer (CancelledError never runs finalize_failure).
+    class _FirstStartFailingClient(_NoopClient):
+        def __init__(self) -> None:
+            super().__init__()
+            self.start_calls = 0
+
+        async def start_workflow(self, *args: object, **kwargs: object) -> None:
+            self.start_calls += 1
+            if self.start_calls == 1:
+                raise RuntimeError("temporal unavailable")
+
+    async def run() -> None:
+        async with _provider(db_url) as provider:
+            client = _FirstStartFailingClient()
+            service = IngestionService(
+                db=provider,
+                store=InMemoryBlobStore(),
+                client=client,  # type: ignore[arg-type]
+                task_queue="q",  # type: ignore[arg-type]
+            )
+            kb = await _make_kb(provider)
+            with pytest.raises(StartFailedError):
+                await service.stage_and_start(
+                    knowledge_base_id=str(kb),
+                    idempotency_key="mretry",
+                    data=b"failed then retried then cancelled",
+                    content_type="text/plain",
+                )
+            assert await _job_state(provider, kb, "mretry") == "failed"
+
+            # Interleave: the retry's register CAS commits `processing` after the
+            # cancel path read the row, between that read and its own CAS.
+            real_find = KnowledgeBaseUnitOfWork.find
+            interleaved = False
+
+            async def find_then_retry_wins(self: Any, model: Any, **filters: Any) -> Any:
+                nonlocal interleaved
+                row = await real_find(self, model, **filters)
+                if not interleaved and row is not None:
+                    interleaved = True
+                    async with provider.session() as sesh:
+                        await sesh.execute(
+                            sa_update(IngestionJob)
+                            .where(IngestionJob.id == row.id)
+                            .values(state="processing")
+                        )
+                        await sesh.commit()
+                return row
+
+            monkeypatch.setattr(KnowledgeBaseUnitOfWork, "find", find_then_retry_wins)
+            state = await service.cancel_job(knowledge_base_id=str(kb), idempotency_key="mretry")
+            monkeypatch.undo()
+
+            assert state == "cancelled"
+            assert await _job_state(provider, kb, "mretry") == "cancelled"  # settled, not stranded
+            assert client.cancels == 1  # and the retried run is interrupted too
+
+    asyncio.run(run())
+
+
+def test_cancel_losing_the_ready_race_reports_the_committed_state(
+    db_url: str, fresh_schema: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # P02-R3-M2: the activity can commit its content and flip `processing -> ready`
+    # between the cancel path's row read and its compare-and-set. The CAS then
+    # matches zero rows - and SQLAlchemy's evaluate synchronization has rewritten
+    # the identity-mapped entity to the `cancelled` it tried to write - so the
+    # response must come from a fresh read of the committed row, and no Temporal
+    # cancel may be sent for a run this call did not settle.
+    async def run() -> None:
+        async with _provider(db_url) as provider:
+            client = _NoopClient()
+            service = IngestionService(
+                db=provider,
+                store=InMemoryBlobStore(),
+                client=client,  # type: ignore[arg-type]
+                task_queue="q",  # type: ignore[arg-type]
+            )
+            kb = await _make_kb(provider)
+            outcome = await service.stage_and_start(
+                knowledge_base_id=str(kb),
+                idempotency_key="mready",
+                data=b"completes under a racing cancel",
+                content_type="text/plain",
+            )
+            # The run reached processing (register's CAS committed it).
+            async with provider.session() as sesh:
+                await sesh.execute(
+                    sa_update(IngestionJob)
+                    .where(IngestionJob.id == outcome.job_id)
+                    .values(state="processing")
+                )
+                await sesh.commit()
+
+            real_find = KnowledgeBaseUnitOfWork.find
+            raced = False
+
+            async def find_then_completion_wins(self: Any, model: Any, **filters: Any) -> Any:
+                nonlocal raced
+                row = await real_find(self, model, **filters)
+                if not raced and row is not None:
+                    raced = True
+                    async with provider.session() as sesh:
+                        await sesh.execute(
+                            sa_update(IngestionJob)
+                            .where(IngestionJob.id == row.id)
+                            .values(state="ready")
+                        )
+                        await sesh.commit()
+                return row
+
+            monkeypatch.setattr(KnowledgeBaseUnitOfWork, "find", find_then_completion_wins)
+            reported = await service.cancel_job(knowledge_base_id=str(kb), idempotency_key="mready")
+            monkeypatch.undo()
+
+            assert reported == "ready"  # the committed truth, not the zero-row CAS's lie
+            assert await _job_state(provider, kb, "mready") == "ready"  # never overwritten
+            assert client.cancels == 0  # a settled run is not interrupted
+
+    asyncio.run(run())
+
+
+def test_cancel_between_content_inserts_and_ready_flip_rolls_the_content_back(
+    db_url: str, fresh_schema: str
+) -> None:
+    # P02-N13: the cancel/re-import test can pass by cancelling BEFORE any content
+    # write, so it never proves the commit gate. This test pauses create AFTER the
+    # version/chunk inserts (uncommitted) and commits a cancellation there, so
+    # create must reach its zero-row ready CAS: CreateLostRace rolls the inserts
+    # back and the stored state stays `cancelled` - no version is ever committed
+    # under a cancelled job (R8/R15).
+    payload = b"content inserted then rolled back"
+
+    async def run() -> None:
+        async with _provider(db_url) as provider:
+            store = InMemoryBlobStore()
+            client = _NoopClient()
+            service = IngestionService(
+                db=provider,
+                store=store,
+                client=client,  # type: ignore[arg-type]
+                task_queue="q",  # type: ignore[arg-type]
+            )
+            kb = await _make_kb(provider)
+            outcome = await service.stage_and_start(
+                knowledge_base_id=str(kb),
+                idempotency_key="mflip",
+                data=payload,
+                content_type="text/plain",
+            )
+            written = asyncio.Event()
+            hold_flip = asyncio.Event()
+            activities = IngestionActivities(
+                db=provider,
+                store=store,
+                max_chunk_chars=4000,
+                max_chunk_count=20000,
+                content_written=written,
+                pause_before_flip=hold_flip,
+            )
+            await activities.register_artifact(str(kb), str(outcome.job_id))
+
+            create = asyncio.create_task(
+                activities.create_version_and_chunks(str(kb), str(outcome.job_id))
+            )
+            await asyncio.wait_for(written.wait(), timeout=10)
+            # The cancellation commits while create's content inserts are in flight.
+            reported = await service.cancel_job(knowledge_base_id=str(kb), idempotency_key="mflip")
+            assert reported == "cancelled"
+            assert client.cancels == 1
+            hold_flip.set()  # let create reach its ready CAS
+
+            with pytest.raises(ApplicationError) as excinfo:
+                await create
+            assert excinfo.value.type == "mx_knowledge.activities.ingestion.CreateLostRace"
+
+            # The zero-row flip rolled the transaction back: no committed content,
+            # and the cancellation survives untouched.
+            assert await _job_state(provider, kb, "mflip") == "cancelled"
+            counts = await _counts(provider, kb)
+            assert counts["content_version"] == 0
+            assert counts["content_chunk"] == 0
+            assert counts["artifact"] == 1  # the separately committed artifact stays
+
+    asyncio.run(run())
+
+
 def test_processing_state_is_observable(db_url: str, fresh_schema: str) -> None:
     # M15/R9: a live job reports `processing` between the register and ready stages.
     async def run() -> None:
@@ -1024,11 +1221,20 @@ def test_idempotency_key_length_is_validated(db_url: str, fresh_schema: str) -> 
 
 
 class _NoopClient:
+    """Counts starts; a workflow handle's ``cancel`` is counted (P02-R3-M1/M2)."""
+
     def __init__(self) -> None:
         self.calls = 0
+        self.cancels = 0
 
     async def start_workflow(self, *args: object, **kwargs: object) -> None:
         self.calls += 1
+
+    def get_workflow_handle(self, wid: str) -> _NoopClient:
+        return self
+
+    async def cancel(self) -> None:
+        self.cancels += 1
 
 
 async def _job_count(provider: SessionProvider, kb: uuid.UUID) -> int:

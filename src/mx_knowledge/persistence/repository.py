@@ -16,6 +16,7 @@ from typing import Any, Protocol, TypeVar
 from sqlalchemy import Insert, Update, select
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import InstrumentedAttribute
 
 
 class MissingKnowledgeBaseScope(RuntimeError):
@@ -97,6 +98,28 @@ class KnowledgeBaseUnitOfWork:
     async def find(self, model: type[E], **filters: object) -> E | None:
         """One scoped row matching all ``filters`` (e.g. ``checksum=...``)."""
         stmt = select(model).filter_by(knowledge_base_id=self._scope.knowledge_base_id, **filters)
+        result = await self._session.execute(stmt)
+        return result.scalars().first()
+
+    async def find_column(
+        self, column: InstrumentedAttribute[Any], **filters: object
+    ) -> object | None:
+        """Read one scoped scalar value, bypassing the identity-mapped entity.
+
+        Reads the column directly (``SELECT column …``) rather than loading the ORM
+        object, so the value is the one the database actually holds. A compare-and-set
+        that loses still runs ``UPDATE … WHERE state IN (…)`` and matches zero rows, but
+        SQLAlchemy's automatic *evaluate* synchronization has already rewritten any
+        identity-mapped object to the value that update tried to write (with the factory's
+        ``expire_on_commit=False`` it survives the commit). A follow-up ``find`` would
+        then return that stale object; a scalar read returns the committed truth. Used by
+        ``cancel_job`` to report the real state after it loses the race (P02-R3-M2).
+        """
+        stmt = (
+            select(column)
+            .filter_by(knowledge_base_id=self._scope.knowledge_base_id, **filters)
+            .limit(1)
+        )
         result = await self._session.execute(stmt)
         return result.scalars().first()
 

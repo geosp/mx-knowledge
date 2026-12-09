@@ -90,9 +90,15 @@ class IngestionActivities:
     max_chunk_count: int
     # Test-only seams (default off in production): ``create_reached`` is set when the
     # create activity starts its work, and ``pause_create`` - if provided - is awaited
-    # there, so a test can drive a cancellation or a timeout to land inside it.
+    # there, so a test can drive a cancellation or a timeout to land inside it;
+    # ``content_written`` is set once the version/chunk inserts are issued (still
+    # uncommitted) and ``pause_before_flip`` - if provided - is awaited there, so a
+    # test can land a committed cancellation between the content inserts and the
+    # ready flip and prove the zero-row CAS rolls the inserts back (P02-N13).
     create_reached: asyncio.Event | None = None
     pause_create: asyncio.Event | None = None
+    content_written: asyncio.Event | None = None
+    pause_before_flip: asyncio.Event | None = None
 
     @property
     def config_hash(self) -> str:
@@ -226,6 +232,11 @@ class IngestionActivities:
                 uow, job_id=job.id, item_id=item_id, checksum=checksum
             )
             await self._insert_chunks(uow, version_id=version_id, chunks=chunks, regconfig=language)
+
+            if self.content_written is not None:
+                self.content_written.set()
+            if self.pause_before_flip is not None:
+                await self.pause_before_flip.wait()
 
             won = await set_job_state(
                 uow,
