@@ -4,12 +4,13 @@ Six entities. Every non-``KnowledgeBase`` entity carries ``knowledge_base_id``
 so knowledge-base isolation (R1) can be enforced at the data-access layer with a
 mandatory KB filter. Unique keys follow notes.md#d9.
 
-``ContentVersion`` here omits ``ingestion_job_id`` on purpose: that column and
-the ``ingestion_job`` table it references land together in Phase 02 (d3/d6),
-keeping Phase 01 self-contained and migrations forward-only. ``content_chunk``
-carries a plain (non-generated) ``search_vector`` column: the ``tsvector`` and
-its GIN index are created by migration 2.2 and populated on insert, since
-``to_tsvector`` is STABLE and cannot back a generated column (d1).
+``ContentChunk`` carries a plain (non-generated) ``search_vector`` column: the
+``tsvector`` and its GIN index are created by migration 2.2 and populated on
+insert, since ``to_tsvector`` is STABLE and cannot back a generated column (d1).
+
+Phase 02 adds the durable ``IngestionJob`` table and the
+``content_version.ingestion_job_id`` FK that makes a version's readiness
+single-valued (R15); both land together in migration 0003 (d3/d6).
 """
 
 from __future__ import annotations
@@ -29,6 +30,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR
 from sqlalchemy.orm import Mapped, mapped_column
 
+from mx_knowledge.ingestion.state import JobState
 from mx_knowledge.persistence.base import Base, TimestampMixin, UUIDPkMixin
 
 # The artifact lifecycle states: the single source of truth for the ORM's status
@@ -37,6 +39,11 @@ from mx_knowledge.persistence.base import Base, TimestampMixin, UUIDPkMixin
 # is ever added here, the migration and `alembic check` must be updated to match.
 ARTIFACT_STATUSES = ("pending", "present")
 _STATUS_CHECK = "status IN (" + ",".join(f"'{s}'" for s in ARTIFACT_STATUSES) + ")"
+
+# The ingestion-job state vocabulary, sourced from the state machine that owns it
+# (ingestion/state.py, R9). Migration 0003 carries the matching literal.
+JOB_STATES = tuple(state.value for state in JobState)
+_STATE_CHECK = "state IN (" + ",".join(f"'{s}'" for s in JOB_STATES) + ")"
 
 
 class KnowledgeBase(UUIDPkMixin, TimestampMixin, Base):
@@ -115,6 +122,11 @@ class KnowledgeItem(KnowledgeBaseScopedMixin, UUIDPkMixin, TimestampMixin, Base)
     __table_args__ = (
         # Parent target for the KB-scoped composite FK on content_version (IM2/R1).
         UniqueConstraint("knowledge_base_id", "id"),
+        # One knowledge item per source, enforced at the DB (R6): a concurrent or
+        # retried create converges on one item via INSERT … ON CONFLICT, the same
+        # effectively-once mechanism as artifact/source. Reprocessing adds a new
+        # *version* to this item (R4), never a second item for the source.
+        UniqueConstraint("knowledge_base_id", "source_id"),
         # An item may only point at a source in its own base (IM2/R1).
         ForeignKeyConstraint(
             ["knowledge_base_id", "source_id"],
@@ -130,10 +142,11 @@ class KnowledgeItem(KnowledgeBaseScopedMixin, UUIDPkMixin, TimestampMixin, Base)
 class ContentVersion(KnowledgeBaseScopedMixin, UUIDPkMixin, TimestampMixin, Base):
     """An immutable, checksummed version of an item's normalized text (R4, D6).
 
-    follow-up (Phase 02 writer, R4): nothing writes a ContentVersion yet, so
-    "never mutated" holds by absence of mutation code; the write-side guard (no
-    UPDATE path for a committed version) belongs to the Phase 02 ingestion writer
-    that first creates versions.
+    The Phase 02 writer creates versions and re-points ``ingestion_job_id`` when a
+    same-content re-import becomes ready, so that column records the *latest ready
+    owner*, not strictly the producing job (R15 readiness keys on it; round-2 N5
+    accepted). No other column of a committed version is written after its creating
+    transaction: content and checksums are insert-only by construction.
     """
 
     __tablename__ = "content_version"
@@ -157,12 +170,73 @@ class ContentVersion(KnowledgeBaseScopedMixin, UUIDPkMixin, TimestampMixin, Base
             ["knowledge_item.knowledge_base_id", "knowledge_item.id"],
             ondelete="RESTRICT",
         ),
+        # The job that produced this version, in the same base (R15's single-valued
+        # ready-searchability source; D6/d6). Nullable until the creating activity
+        # records it.
+        ForeignKeyConstraint(
+            ["knowledge_base_id", "ingestion_job_id"],
+            ["ingestion_job.knowledge_base_id", "ingestion_job.id"],
+            ondelete="RESTRICT",
+        ),
     )
 
     knowledge_item_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
     normalized_checksum: Mapped[str] = mapped_column(Text, nullable=False)
     processing_version: Mapped[str] = mapped_column(Text, nullable=False)
     config_hash: Mapped[str] = mapped_column(Text, nullable=False)
+    # The ingestion job that produced this version; set by the creating activity.
+    # Its state is the single source of truth for whether this version is searchable
+    # (R15, d6).
+    ingestion_job_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+
+
+class IngestionJob(KnowledgeBaseScopedMixin, UUIDPkMixin, TimestampMixin, Base):
+    """The durable record of one import and its observable state (R8, R9, D9).
+
+    The stage-and-start service creates the row (state ``queued``) and stages the
+    artifact bytes, recording the content-addressed ref; the first activity then
+    registers the ``artifact`` row (``artifact_id``) and the creating activity sets
+    ``knowledge_item_id``. The ``state`` column holds the ingestion state machine
+    owned by ``ingestion/state.py``. The idempotency key is UNIQUE per base, so a
+    duplicate submission can never resolve to another base's job row (notes.md#d9).
+    """
+
+    __tablename__ = "ingestion_job"
+    __table_args__ = (
+        # Duplicate submission dedup, scoped per base (R6, D9).
+        UniqueConstraint("knowledge_base_id", "idempotency_key"),
+        # Parent target for the KB-scoped composite FK on content_version (R15).
+        UniqueConstraint("knowledge_base_id", "id"),
+        CheckConstraint(
+            _STATE_CHECK,
+            name="state",
+        ),
+        # The registered artifact, once the first activity has created it (R5).
+        ForeignKeyConstraint(
+            ["knowledge_base_id", "artifact_id"],
+            ["artifact.knowledge_base_id", "artifact.id"],
+            ondelete="RESTRICT",
+        ),
+        # The knowledge item the creating activity produced (R2/R6).
+        ForeignKeyConstraint(
+            ["knowledge_base_id", "knowledge_item_id"],
+            ["knowledge_item.knowledge_base_id", "knowledge_item.id"],
+            ondelete="RESTRICT",
+        ),
+    )
+
+    idempotency_key: Mapped[str] = mapped_column(Text, nullable=False)
+    state: Mapped[str] = mapped_column(Text, nullable=False, default=JobState.QUEUED.value)
+    content_type: Mapped[str] = mapped_column(Text, nullable=False)
+    # The content-addressed artifact ref staged by the service (D2): the workflow
+    # carries only these ids/refs, never the bytes (D3).
+    storage_key: Mapped[str] = mapped_column(Text, nullable=False)
+    checksum: Mapped[str] = mapped_column(Text, nullable=False)
+    size_bytes: Mapped[int] = mapped_column(nullable=False)
+    artifact_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    knowledge_item_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    # A short failure reason for observability when the job reaches `failed` (R8).
+    error: Mapped[str | None] = mapped_column(Text)
 
 
 class ContentChunk(KnowledgeBaseScopedMixin, UUIDPkMixin, TimestampMixin, Base):
@@ -209,10 +283,12 @@ class ContentChunk(KnowledgeBaseScopedMixin, UUIDPkMixin, TimestampMixin, Base):
 
 __all__ = [
     "ARTIFACT_STATUSES",
+    "JOB_STATES",
     "Artifact",
     "Base",
     "ContentChunk",
     "ContentVersion",
+    "IngestionJob",
     "KnowledgeBase",
     "KnowledgeBaseScopedMixin",
     "KnowledgeItem",

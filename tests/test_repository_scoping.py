@@ -12,9 +12,10 @@ import uuid
 from typing import Any
 
 import pytest
+from sqlalchemy import update as sa_update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
-from mx_knowledge.persistence.models import Artifact, Source
+from mx_knowledge.persistence.models import Artifact, IngestionJob, Source
 from mx_knowledge.persistence.repository import (
     KnowledgeBaseScope,
     KnowledgeBaseScopeMismatch,
@@ -23,16 +24,27 @@ from mx_knowledge.persistence.repository import (
 )
 
 
+class _FakeResult:
+    def __init__(self, value: Any = None, rowcount: int = 1) -> None:
+        self._value = value
+        self.rowcount = rowcount
+
+    def first(self) -> Any:
+        return self._value
+
+
 class _FakeSession:
     def __init__(self) -> None:
         self.added: list[Any] = []
         self.executed: list[Any] = []
+        self._next_result: Any = _FakeResult()
 
     def add(self, entity: Any) -> None:
         self.added.append(entity)
 
-    async def execute(self, stmt: Any) -> None:
+    async def execute(self, stmt: Any) -> _FakeResult:
         self.executed.append(stmt)
+        return self._next_result
 
 
 def _kb_id() -> uuid.UUID:
@@ -116,4 +128,67 @@ def test_execute_insert_accepts_a_statement_in_scope() -> None:
     session = _FakeSession()
     uow = KnowledgeBaseUnitOfWork(session, KnowledgeBaseScope(scope))
     asyncio.run(uow.execute_insert(_artifact_insert(knowledge_base_id=scope)))
+    assert len(session.executed) == 1
+
+
+def _job_insert(*, knowledge_base_id: uuid.UUID) -> Any:
+    return pg_insert(IngestionJob).values(
+        id=uuid.uuid4(),
+        knowledge_base_id=knowledge_base_id,
+        idempotency_key="k",
+        state="queued",
+        content_type="text/plain",
+        storage_key="sha256/x",
+        checksum="x",
+        size_bytes=1,
+    )
+
+
+def _job_update(*, knowledge_base_id: uuid.UUID) -> Any:
+    return (
+        sa_update(IngestionJob)
+        .where(
+            IngestionJob.id == uuid.uuid4(),
+            IngestionJob.knowledge_base_id == knowledge_base_id,
+            IngestionJob.state == "processing",
+        )
+        .values(state="ready")
+    )
+
+
+def test_execute_insert_returning_value_refuses_another_base() -> None:
+    scope = _kb_id()
+    session = _FakeSession()
+    uow = KnowledgeBaseUnitOfWork(session, KnowledgeBaseScope(scope))
+    with pytest.raises(KnowledgeBaseScopeMismatch):
+        asyncio.run(uow.execute_insert_returning_value(_job_insert(knowledge_base_id=_kb_id())))
+    assert session.executed == []
+
+
+def test_execute_insert_returning_value_in_scope_returns_the_value() -> None:
+    scope = _kb_id()
+    session = _FakeSession()
+    session._next_result = _FakeResult(value=(uuid.uuid4(),))
+    uow = KnowledgeBaseUnitOfWork(session, KnowledgeBaseScope(scope))
+    value = asyncio.run(uow.execute_insert_returning_value(_job_insert(knowledge_base_id=scope)))
+    assert value is not None  # winner path returns the RETURNING id
+
+
+def test_execute_update_refuses_a_statement_for_another_base() -> None:
+    # M10: the CAS state-update path enforces the same mandatory KB filter (R1).
+    scope = _kb_id()
+    session = _FakeSession()
+    uow = KnowledgeBaseUnitOfWork(session, KnowledgeBaseScope(scope))
+    with pytest.raises(KnowledgeBaseScopeMismatch):
+        asyncio.run(uow.execute_update(_job_update(knowledge_base_id=_kb_id())))
+    assert session.executed == []
+
+
+def test_execute_update_in_scope_returns_rowcount() -> None:
+    scope = _kb_id()
+    session = _FakeSession()
+    session._next_result = _FakeResult(rowcount=1)
+    uow = KnowledgeBaseUnitOfWork(session, KnowledgeBaseScope(scope))
+    rowcount = asyncio.run(uow.execute_update(_job_update(knowledge_base_id=scope)))
+    assert rowcount == 1
     assert len(session.executed) == 1

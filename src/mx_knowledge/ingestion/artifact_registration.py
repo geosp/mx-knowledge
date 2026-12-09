@@ -26,19 +26,18 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from mx_knowledge.persistence.models import Artifact
 from mx_knowledge.persistence.repository import KnowledgeBaseUnitOfWork
-from mx_knowledge.storage.blobstore import BlobStore
+from mx_knowledge.storage.blobstore import BlobRef, BlobStore
 
 
-async def register_artifact(
-    uow: KnowledgeBaseUnitOfWork, store: BlobStore, *, data: bytes, content_type: str
+async def register_artifact_from_ref(
+    uow: KnowledgeBaseUnitOfWork, store: BlobStore, *, ref: BlobRef, content_type: str
 ) -> Artifact:
-    # 1. put is idempotent (content-addressed) and runs OUTSIDE any DB txn (d2).
-    #    follow-up (Phase 02, D3/d2): the byte `put` moves to the ingestion
-    #    application service (it stages bytes and passes the resulting
-    #    sha256/<hex> ref into the workflow); this function then becomes the
-    #    activity's row-registration half, receiving the ref instead of the bytes.
-    ref = await store.put(data)
+    """Register (or converge) the ``artifact`` row for an already-stored object.
 
+    The bytes are assumed already in the store (the ingestion application service
+    staged them; see D3/d2), so this performs steps 2-4 only: a convergent
+    pending-row insert, a ``stat`` confirm, then ``present``. It holds no ``put``
+    and no transaction across the upload (d2, IN12)."""
     # 2. Convergent pending-row insert: a concurrent upload whose insert loses
     # the race is a no-op (DO NOTHING), not a UniqueViolation, so both callers
     # converge. The row is committed here so a crash leaves a durable pending
@@ -73,4 +72,17 @@ async def register_artifact(
     return artifact
 
 
-__all__ = ["register_artifact"]
+async def register_artifact(
+    uow: KnowledgeBaseUnitOfWork, store: BlobStore, *, data: bytes, content_type: str
+) -> Artifact:
+    """Put the bytes then converge the ``artifact`` row (D2, R5).
+
+    The ``put`` is idempotent (content-addressed) and runs OUTSIDE any DB
+    transaction, so no lock is held across the upload (d2). The row registration is
+    the shared, ref-based step used by the ingestion activity once the service has
+    already staged the bytes (D3, IN12)."""
+    ref = await store.put(data)
+    return await register_artifact_from_ref(uow, store, ref=ref, content_type=content_type)
+
+
+__all__ = ["register_artifact", "register_artifact_from_ref"]

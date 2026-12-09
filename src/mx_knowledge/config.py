@@ -80,11 +80,12 @@ class IngestionSettings(BaseSettings):
 
     max_request_body_bytes: int = 10 * 1024 * 1024
     max_chunk_count: int = 20_000
+    max_chunk_chars: int = 4000
     accepted_content_types: list[str] = Field(
         default_factory=lambda: ["text/plain", "text/markdown"]
     )
 
-    @field_validator("max_request_body_bytes", "max_chunk_count")
+    @field_validator("max_request_body_bytes", "max_chunk_count", "max_chunk_chars")
     @classmethod
     def _positive(cls, value: int) -> int:
         if value <= 0:
