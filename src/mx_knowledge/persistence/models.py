@@ -142,10 +142,11 @@ class KnowledgeItem(KnowledgeBaseScopedMixin, UUIDPkMixin, TimestampMixin, Base)
 class ContentVersion(KnowledgeBaseScopedMixin, UUIDPkMixin, TimestampMixin, Base):
     """An immutable, checksummed version of an item's normalized text (R4, D6).
 
-    follow-up (Phase 02 writer, R4): nothing writes a ContentVersion yet, so
-    "never mutated" holds by absence of mutation code; the write-side guard (no
-    UPDATE path for a committed version) belongs to the Phase 02 ingestion writer
-    that first creates versions.
+    The Phase 02 writer creates versions and re-points ``ingestion_job_id`` when a
+    same-content re-import becomes ready, so that column records the *latest ready
+    owner*, not strictly the producing job (R15 readiness keys on it; round-2 N5
+    accepted). No other column of a committed version is written after its creating
+    transaction: content and checksums are insert-only by construction.
     """
 
     __tablename__ = "content_version"
