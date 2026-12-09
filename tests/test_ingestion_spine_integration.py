@@ -916,6 +916,46 @@ def test_start_failure_marks_failed_then_retry_reattempts(db_url: str, fresh_sch
     asyncio.run(run())
 
 
+def test_register_recovers_a_failed_row_to_processing(db_url: str, fresh_schema: str) -> None:
+    # C4-6/S4-1 (R8/D3/notes-d3): the FIRST activity recovers a lost or failed start
+    # by compare-and-setting `failed -> processing`. Drive it on a genuinely `failed`
+    # row at the activity boundary - previously the recovery was exercised only in the
+    # state-machine unit and via a simulated raw UPDATE, never through the register
+    # activity's own CAS.
+    class _StartFailsOnce:
+        async def start_workflow(self, *args: object, **kwargs: object) -> None:
+            raise RuntimeError("start lost")
+
+    async def run() -> None:
+        async with _provider(db_url) as provider:
+            store = InMemoryBlobStore()
+            service = IngestionService(
+                db=provider,
+                store=store,
+                client=_StartFailsOnce(),  # type: ignore[arg-type]
+                task_queue="q",  # type: ignore[arg-type]
+            )
+            kb = await _make_kb(provider)
+            with pytest.raises(StartFailedError) as excinfo:
+                await service.stage_and_start(
+                    knowledge_base_id=str(kb),
+                    idempotency_key="recover",
+                    data=b"recovered by the first activity",
+                    content_type="text/plain",
+                )
+            assert await _job_state(provider, kb, "recover") == "failed"
+
+            activities = _default_activities(provider, store)
+            await activities.register_artifact(str(kb), str(excinfo.value.job_id))
+
+            # The activity's CAS moved the real failed row, and the staged artifact
+            # (put before the lost start) registered against it.
+            assert await _job_state(provider, kb, "recover") == "processing"
+            assert (await _counts(provider, kb))["artifact"] == 1
+
+    asyncio.run(run())
+
+
 def test_transient_put_failure_marks_failed_and_retry_reattempts(
     db_url: str, fresh_schema: str
 ) -> None:
