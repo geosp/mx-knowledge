@@ -102,9 +102,15 @@ class ContentVersion(KnowledgeBaseScopedMixin, UUIDPkMixin, TimestampMixin, Base
     __tablename__ = "content_version"
     __table_args__ = (
         # A reprocess with new settings is a *new* version, never a collision,
-        # and never the R6 duplicate-submission dedup (notes.md#d9).
+        # and never the R6 duplicate-submission dedup (notes.md#d9). Named
+        # explicitly because the column-based convention name exceeds
+        # PostgreSQL's 63-byte identifier limit.
         UniqueConstraint(
-            "knowledge_item_id", "normalized_checksum", "processing_version", "config_hash"
+            "knowledge_item_id",
+            "normalized_checksum",
+            "processing_version",
+            "config_hash",
+            name="uq_content_version_item_dedup",
         ),
     )
 

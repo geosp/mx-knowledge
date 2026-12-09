@@ -16,6 +16,7 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import async_engine_from_config
 
 from mx_knowledge.config import get_settings
+from mx_knowledge.persistence.base import Base
 
 config = context.config
 
@@ -24,9 +25,9 @@ if config.config_file_name is not None:
 
 config.set_main_option("sqlalchemy.url", get_settings().database.url())
 
-# No autogenerate target yet: the ORM metadata is added in task 2.1. Migrations
-# in this slice are hand-written, so ``target_metadata`` stays None.
-target_metadata = None
+# Bound to the ORM metadata so ``alembic check`` detects model/migration drift
+# and autogenerate has a target. Migrations in this slice are hand-written.
+target_metadata = Base.metadata
 
 
 def run_migrations_offline() -> None:
