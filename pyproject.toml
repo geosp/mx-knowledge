@@ -49,3 +49,9 @@ mypy_path = "src"
 testpaths = ["tests"]
 # tests/test_ci_gate.py imports the CI gate script directly.
 pythonpath = [".github/scripts"]
+# Offline tests run by default; DB/Temporal-backed tests carry the integration
+# marker and only run when selected (R13/R14). CI runs them with -m integration.
+addopts = "-m 'not integration'"
+markers = [
+    "integration: requires a managed service (Postgres/SeaweedFS/Temporal); skipped offline",
+]

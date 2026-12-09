@@ -32,9 +32,9 @@ A PostgreSQL schema for the modality-independent model, a pluggable content-addr
 
 ### 3. Isolation and immutability tests
 
-- [ ] 3.1 Domain invariant tests: a content version never mutates after creation; reprocessing yields a new version id, old row unchanged (R4). Verify: unit + DB-integration tests pass.
-- [ ] 3.2 Stable-id test: a knowledge item keeps its id across content versions (R2). Verify: unit test.
-- [ ] 3.3 Data-access isolation regression test (R1): seed two bases, read and list through one base's mandatory KB context, assert zero cross-base rows (the retrieval-time cross-base test is Phase 03, R12). Verify: the test is red if the mandatory KB context is removed.
+- [x] 3.1 Domain invariant tests: a content version never mutates after creation; reprocessing yields a new version id, old row unchanged (R4). Verify: unit + DB-integration tests pass.
+- [x] 3.2 Stable-id test: a knowledge item keeps its id across content versions (R2). Verify: unit test.
+- [x] 3.3 Data-access isolation regression test (R1): seed two bases, read and list through one base's mandatory KB context, assert zero cross-base rows (the retrieval-time cross-base test is Phase 03, R12). Verify: the test is red if the mandatory KB context is removed.
 
 ### 4. Object store
 
