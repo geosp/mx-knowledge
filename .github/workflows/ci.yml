@@ -97,6 +97,11 @@ jobs:
           OBJECT_STORE_ACCESS_KEY: ci-access
           OBJECT_STORE_SECRET_KEY: ci-not-a-secret
         run: uv run pytest -o addopts="" -m integration
+      # The shipped worker image must stay importable from the copied venv alone
+      # (P02-R3-M3): the Dockerfile's build-time smoke step runs as part of this
+      # build, so an install-flags regression fails CI, not the deploy.
+      - name: Image smoke
+        run: docker build -t mx-knowledge:ci .
 
 
   agents-sync:
