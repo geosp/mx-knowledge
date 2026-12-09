@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from typing import Protocol, TypeVar
 
 from sqlalchemy import Insert, select
+from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncSession
 
 
@@ -103,14 +104,23 @@ class KnowledgeBaseUnitOfWork:
         await self._session.flush()
 
     async def execute_insert(self, stmt: Insert) -> None:
-        """Execute a single Core ``INSERT`` on the scoped session.
+        """Execute a single-row Core ``INSERT`` on the scoped session.
 
-        This is the one write path that bypasses :meth:`add`, used for the
-        convergent ``INSERT … ON CONFLICT`` artifact insert (D9). The caller
-        stamps ``knowledge_base_id`` from ``scope`` itself; the mandatory filter
-        guards reads, and this insert sets the column explicitly so a
-        cross-base ``ON CONFLICT`` can never resolve to another base's row.
+        This is the write path used for the convergent ``INSERT … ON CONFLICT``
+        artifact insert (D9), which cannot go through :meth:`add` because that
+        would lose the ``ON CONFLICT`` clause. To keep the mandatory KB filter
+        honest for writes as well as reads (R1 / Task 2.3), the statement's
+        ``knowledge_base_id`` must equal this scope, or the write is refused
+        before it reaches the session.
         """
+        # SQLAlchemy's PG dialect factory is an untyped boundary; compile the
+        # statement against it only to read the bound knowledge_base_id value.
+        params = stmt.compile(dialect=postgresql.dialect()).params  # type: ignore[no-untyped-call]
+        kb_id = params.get("knowledge_base_id") if isinstance(params, dict) else None
+        if kb_id != self._scope.knowledge_base_id:
+            raise KnowledgeBaseScopeMismatch(
+                "refusing an execute_insert whose knowledge_base_id does not match the scope"
+            )
         await self._session.execute(stmt)
 
     async def commit(self) -> None:
