@@ -15,7 +15,6 @@ from typing import Protocol, TypeVar
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import Mapped
 
 
 class MissingKnowledgeBaseScope(RuntimeError):
@@ -49,8 +48,8 @@ class KnowledgeBaseScope:
 class Scoped(Protocol):
     """Any KB-scoped entity: a stable id plus the owning knowledge base (R1)."""
 
-    id: Mapped[uuid.UUID]
-    knowledge_base_id: Mapped[uuid.UUID]
+    id: uuid.UUID
+    knowledge_base_id: uuid.UUID
 
 
 E = TypeVar("E", bound=Scoped)
@@ -83,17 +82,28 @@ class KnowledgeBaseUnitOfWork:
         self._session.add(entity)
 
     async def get(self, model: type[E], entity_id: uuid.UUID) -> E | None:
-        stmt = select(model).where(
-            model.knowledge_base_id == self._scope.knowledge_base_id,
-            model.id == entity_id,
+        stmt = select(model).filter_by(
+            knowledge_base_id=self._scope.knowledge_base_id, id=entity_id
         )
         result = await self._session.execute(stmt)
         return result.scalars().first()
 
     async def list(self, model: type[E]) -> list[E]:
-        stmt = select(model).where(model.knowledge_base_id == self._scope.knowledge_base_id)
+        stmt = select(model).filter_by(knowledge_base_id=self._scope.knowledge_base_id)
         result = await self._session.execute(stmt)
         return list(result.scalars().all())
+
+    async def find(self, model: type[E], **filters: object) -> E | None:
+        """One scoped row matching all ``filters`` (e.g. ``checksum=...``)."""
+        stmt = select(model).filter_by(knowledge_base_id=self._scope.knowledge_base_id, **filters)
+        result = await self._session.execute(stmt)
+        return result.scalars().first()
+
+    async def flush(self) -> None:
+        await self._session.flush()
+
+    async def commit(self) -> None:
+        await self._session.commit()
 
 
 __all__ = [

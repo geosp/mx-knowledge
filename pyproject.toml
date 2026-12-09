@@ -8,6 +8,7 @@ license = "MIT"
 dependencies = [
     "alembic>=1.20.1",
     "asyncpg>=0.29",
+    "boto3>=1.44.21",
     "pydantic-settings>=2.6",
     "sqlalchemy[asyncio]>=2.1.10",
 ]
@@ -44,6 +45,12 @@ mypy_path = "src"
 # [[tool.mypy.overrides]]
 # module = ["untyped_package", "untyped_package.*"]
 # ignore_missing_imports = true
+
+# boto3/botocore (S3 adapter) and asyncpg (SQLAlchemy's async driver) ship no
+# py.typed marker.
+[[tool.mypy.overrides]]
+module = ["boto3", "boto3.*", "botocore", "botocore.*", "asyncpg", "asyncpg.*"]
+ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
