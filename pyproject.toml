@@ -32,6 +32,9 @@ module-name = "mx_knowledge"
 [tool.ruff]
 line-length = 100
 
+[tool.ruff.lint.isort]
+known-first-party = ["mx_knowledge", "conftest"]
+
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "SIM"]
 

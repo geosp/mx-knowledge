@@ -3,101 +3,23 @@
 These run against a live Postgres (``-m integration``); the default offline run
 skips them (R13). They prove: content versions are immutable and reprocessing
 yields a new version (R4), knowledge items keep a stable id across versions (R2),
-and the mandatory KB filter never leaks cross-base rows (R1).
+and the mandatory KB filter never leaks cross-base rows (R1) — including a
+cross-base parent reference, which the composite FKs refuse at the DB (IM2).
 """
 
 from __future__ import annotations
 
 import asyncio
-import hashlib
-import uuid
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
-from typing import Any
 
 import pytest
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
-from mx_knowledge.persistence.db import SessionProvider, make_engine, make_session_factory
-from mx_knowledge.persistence.models import (
-    Artifact,
-    ContentChunk,
-    ContentVersion,
-    KnowledgeBase,
-    KnowledgeItem,
-    Source,
-)
+from conftest import _make_kb, _provider, _seed_item, _sha
+from mx_knowledge.persistence.models import ContentChunk, ContentVersion, KnowledgeItem, Source
 from mx_knowledge.persistence.repository import KnowledgeBaseUnitOfWork
 
 pytestmark = pytest.mark.integration
-
-
-@asynccontextmanager
-async def _provider(db_url: str) -> AsyncIterator[SessionProvider]:
-    engine = make_engine(db_url)
-    try:
-        yield SessionProvider(make_session_factory(engine))
-    finally:
-        await engine.dispose()
-
-
-def _sha(text: str) -> str:
-    return hashlib.sha256(text.encode()).hexdigest()
-
-
-async def _make_kb(provider: SessionProvider, language: str = "english") -> uuid.UUID:
-    async with provider.session() as session:
-        kb = KnowledgeBase(name=f"kb-{uuid.uuid4()}", language=language)
-        session.add(kb)
-        await session.commit()
-        return kb.id
-
-
-async def _seed_item(
-    provider: SessionProvider, kb_id: uuid.UUID, text: str, config_hash: str
-) -> dict[str, Any]:
-    async with provider.session() as session:
-        uow = KnowledgeBaseUnitOfWork.open(session, kb_id)
-        artifact = Artifact(
-            checksum=_sha(text),
-            storage_key=f"sha256/{_sha(text)}",
-            content_type="text/plain",
-            size_bytes=len(text),
-            status="present",
-        )
-        await uow.add(artifact)
-        await session.flush()
-        source = Source(artifact_id=artifact.id, origin="direct")
-        await uow.add(source)
-        await session.flush()
-        item = KnowledgeItem(source_id=source.id, modality="text")
-        await uow.add(item)
-        await session.flush()
-        version = ContentVersion(
-            knowledge_item_id=item.id,
-            normalized_checksum=_sha(text),
-            processing_version="v1",
-            config_hash=config_hash,
-        )
-        await uow.add(version)
-        await session.flush()
-        chunk = ContentChunk(
-            content_version_id=version.id,
-            start_offset=0,
-            end_offset=len(text),
-            text=text,
-            regconfig="english",
-        )
-        await uow.add(chunk)
-        await session.commit()
-        return {
-            "artifact": artifact.id,
-            "source": source.id,
-            "item": item.id,
-            "version": version.id,
-            "chunk": chunk.id,
-        }
 
 
 def test_content_version_immutable_and_reprocess_makes_new_version(
@@ -161,7 +83,7 @@ def test_knowledge_item_id_stable_across_versions(db_url: str, fresh_schema: str
                 assert item.id == seed["item"]
                 v2 = ContentVersion(
                     knowledge_item_id=seed["item"],
-                    normalized_checksum=_sha("stable"),
+                    normalized_checksum=_sha(b"stable"),
                     processing_version="v2",
                     config_hash="cfg-a",
                 )
@@ -199,7 +121,13 @@ def test_mandatory_kb_filter_never_leaks_cross_base(db_url: str, fresh_schema: s
                 assert b["version"] not in {v.id for v in versions_a}
 
             # Contrast: an unscoped read WOULD see both bases — the whole point of
-            # the filter. (Deliberately bypassing the unit of work here.)
+            # the filter. (Deliberately bypassing the unit of work here.) This is
+            # the mutation guard: if the filter were removed the assertions above
+            # would fail, and this contrast proves the rows really are present.
+            async with provider.session() as session:
+                all_items = list(await session.scalars(select(KnowledgeItem)))
+                assert {a["item"], b["item"]} <= {i.id for i in all_items}
+
     asyncio.run(run())
 
 
@@ -240,13 +168,19 @@ def test_kb_scope_refuses_cross_base_parent_reference(db_url: str, fresh_schema:
             # The two illegal writes left nothing behind; only base B's chain
             # exists, and it is fully intact.
             async with provider.session() as session:
-                assert await session.scalar(
-                    select(func.count()).select_from(Source).where(Source.knowledge_base_id == kb_a)
+                assert (
+                    await session.scalar(
+                        select(func.count())
+                        .select_from(Source)
+                        .where(Source.knowledge_base_id == kb_a)
+                    )
                 ) == 0
-                assert await session.scalar(
-                    select(func.count())
-                    .select_from(ContentChunk)
-                    .where(ContentChunk.knowledge_base_id == kb_a)
+                assert (
+                    await session.scalar(
+                        select(func.count())
+                        .select_from(ContentChunk)
+                        .where(ContentChunk.knowledge_base_id == kb_a)
+                    )
                 ) == 0
 
     asyncio.run(run())

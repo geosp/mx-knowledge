@@ -1,50 +1,32 @@
-"""Convergent artifact-registration test (task 4.3). Runs under -m integration.
+"""Convergent artifact-registration tests (task 4.3). Run under -m integration.
 
-Proves the R5 guarantee: a first attempt that writes the ``pending`` row and is
+Prove the R5 guarantee: a first attempt that writes the ``pending`` row and is
 then interrupted is recovered by a retry that re-puts the same content-addressed
-key and reaches ``present`` with exactly one row. The store is the in-memory fake;
-only the DB makes it integration.
+key and reaches ``present`` with exactly one row; and two concurrent same-bytes
+registrations converge inline (IM1) rather than the loser raising a UniqueViolation.
+The store is the in-memory fake; only the DB makes these integration.
 """
 
 from __future__ import annotations
 
 import asyncio
-import hashlib
-import uuid
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
 
 import pytest
 from sqlalchemy import func, select
 
+from conftest import _make_kb, _provider
 from mx_knowledge.ingestion.artifact_registration import register_artifact
-from mx_knowledge.persistence.db import SessionProvider, make_engine, make_session_factory
-from mx_knowledge.persistence.models import Artifact, KnowledgeBase
+from mx_knowledge.persistence.models import Artifact
 from mx_knowledge.persistence.repository import KnowledgeBaseUnitOfWork
+from mx_knowledge.storage.blobstore import BlobRef
 from mx_knowledge.storage.memory import InMemoryBlobStore
 
 pytestmark = pytest.mark.integration
 
 
-@asynccontextmanager
-async def _provider(db_url: str) -> AsyncIterator[SessionProvider]:
-    engine = make_engine(db_url)
-    try:
-        yield SessionProvider(make_session_factory(engine))
-    finally:
-        await engine.dispose()
-
-
-async def _make_kb(provider: SessionProvider) -> uuid.UUID:
-    async with provider.session() as session:
-        kb = KnowledgeBase(name=f"kb-{uuid.uuid4()}", language="english")
-        session.add(kb)
-        await session.commit()
-        return kb.id
-
-
 def test_registration_converges_after_interrupt(db_url: str, fresh_schema: str) -> None:
     data = b"the payload bytes"
+    ref = BlobRef.from_bytes(data)
 
     async def run() -> None:
         async with _provider(db_url) as provider:
@@ -55,10 +37,10 @@ def test_registration_converges_after_interrupt(db_url: str, fresh_schema: str) 
             async with provider.session() as session:
                 uow = KnowledgeBaseUnitOfWork.open(session, kb)
                 pending = Artifact(
-                    checksum=hashlib.sha256(data).hexdigest(),
-                    storage_key="sha256/" + hashlib.sha256(data).hexdigest(),
+                    checksum=ref.checksum,
+                    storage_key=ref.key,
                     content_type="text/plain",
-                    size_bytes=len(data),
+                    size_bytes=ref.size_bytes,
                     status="pending",
                 )
                 await uow.add(pending)
@@ -146,7 +128,7 @@ def test_registration_marks_present_on_clean_run(db_url: str, fresh_schema: str)
                     uow, store, data=b"fresh bytes", content_type="text/markdown"
                 )
                 assert art.status == "present"
-                stat = await store.stat(await store.put(b"fresh bytes"))
+                stat = await store.stat(BlobRef.from_bytes(b"fresh bytes"))
                 assert stat.size_bytes == len(b"fresh bytes")
 
             async with provider.session() as session:
