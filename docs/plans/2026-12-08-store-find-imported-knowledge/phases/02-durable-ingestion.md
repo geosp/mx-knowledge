@@ -1,12 +1,12 @@
 ---
 phase: 2
 title: Durable text/Markdown ingestion
-status: in-progress
+status: impl-reviewed
 branch: feat/4-durable-text-ingestion
 base: b684dc2353605beb05a67488e3a2a0d42900cffd
 delivers: [R3, R6, R7, R8, R9, R11]
 design_review: { status: passed, rounds: 4, last: 2026-12-08 }
-impl_review: { status: changes-requested, rounds: 1, last: 2026-12-09 }
+impl_review: { status: passed, rounds: 2, last: 2026-12-09 }
 approved: 2026-12-08
 ---
 

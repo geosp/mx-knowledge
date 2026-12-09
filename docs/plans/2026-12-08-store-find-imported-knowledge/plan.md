@@ -237,7 +237,7 @@ Implement lexical search now as one concrete ranked-result service; introduce th
 | Phase | Title | Status | Tasks |
 | --- | --- | --- | --- |
 | 01 | Persistence and storage foundation | done | 14/14 |
-| 02 | Durable text/Markdown ingestion | in-progress | 10/10 |
+| 02 | Durable text/Markdown ingestion | impl-reviewed | 10/10 |
 | 03 | Foundational API and lexical retrieval | approved | 0/7 |
 
 ## Decision log
