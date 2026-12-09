@@ -123,6 +123,23 @@ class KnowledgeBaseUnitOfWork:
             )
         await self._session.execute(stmt)
 
+    async def execute_insert_returning_value(self, stmt: Insert) -> object | None:
+        """Like :meth:`execute_insert` but return the first ``RETURNING`` value.
+
+        Used by the ``INSERT … ON CONFLICT DO NOTHING RETURNING id`` job insert to
+        tell the row-insert winner (a value is returned) from a loser (no row). The
+        same mandatory KB filter applies before the statement reaches the session.
+        """
+        params = stmt.compile(dialect=postgresql.dialect()).params  # type: ignore[no-untyped-call]
+        kb_id = params.get("knowledge_base_id") if isinstance(params, dict) else None
+        if kb_id != self._scope.knowledge_base_id:
+            raise KnowledgeBaseScopeMismatch(
+                "refusing an execute_insert whose knowledge_base_id does not match the scope"
+            )
+        result = await self._session.execute(stmt)
+        row = result.first()
+        return row[0] if row is not None else None
+
     async def commit(self) -> None:
         await self._session.commit()
 
