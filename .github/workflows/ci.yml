@@ -66,14 +66,38 @@ jobs:
   tests:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d47067b58a5622fa6112e2d01a6dcc1a6ab1d62 # v7.0.1
         with:
           persist-credentials: false
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
           version: ${{ env.UV_VERSION }}
       - run: uv sync --locked
-      - run: uv run pytest
+      # Offline unit suite: no services needed (integration tests deselected by
+      # the default marker filter). Must pass with no network/GPU (R13).
+      - name: Offline tests
+        run: uv run pytest
+      # Service-backed tests: Postgres + SeaweedFS. --wait blocks until the
+      # containers' healthchecks pass; a service that never becomes healthy makes
+      # the integration tests fail, never silently skip (R14). The Temporal
+      # time-skipping test server joins this job in Phase 02, with the first
+      # Temporal integration test that would use it.
+      - name: Start service containers
+        run: docker compose -f docker/ci-services.yml up -d --wait
+      - name: Integration tests
+        env:
+          DB_HOST: localhost
+          DB_PORT: "5432"
+          DB_USER: mx_knowledge
+          DB_PASSWORD: ci-not-a-secret
+          DB_DATABASE: mx_knowledge
+          OBJECT_STORE_ENDPOINT: http://localhost:8333
+          OBJECT_STORE_REGION: us-east-1
+          OBJECT_STORE_BUCKET: mx-knowledge
+          OBJECT_STORE_ACCESS_KEY: ci-access
+          OBJECT_STORE_SECRET_KEY: ci-not-a-secret
+        run: uv run pytest -o addopts="" -m integration
+
 
   agents-sync:
     runs-on: ubuntu-latest

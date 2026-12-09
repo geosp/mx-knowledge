@@ -236,10 +236,11 @@ Implement lexical search now as one concrete ranked-result service; introduce th
 
 | Phase | Title | Status | Tasks |
 | --- | --- | --- | --- |
-| 01 | Persistence and storage foundation | in-progress | 12/14 |
+| 01 | Persistence and storage foundation | in-progress | 14/14 |
 | 02 | Durable text/Markdown ingestion | draft | 0/10 |
 | 03 | Foundational API and lexical retrieval | draft | 0/7 |
 
 ## Decision log
 
 <!-- One dated line per change made after approval. -->
+- 2026-12-09 (Phase 01, task 5.2): The Temporal time-skipping test server is **not** added to the CI test job yet. Phase 01 has no Temporal integration test to use it, so an unused service would be unverifiable; it joins the job in Phase 02 with the first Temporal integration test. Postgres + SeaweedFS service containers are wired now, and the `integration` marker split + `-m integration` CI run are in place.

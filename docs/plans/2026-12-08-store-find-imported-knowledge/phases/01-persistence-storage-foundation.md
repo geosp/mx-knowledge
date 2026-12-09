@@ -44,8 +44,8 @@ A PostgreSQL schema for the modality-independent model, a pluggable content-addr
 
 ### 5. Test spine
 
-- [ ] 5.1 In-memory object-store fake + the storage contract suite wired to CI (D2, D8, R13). No provider fakes in this phase — the text/Markdown path uses none. Verify: `pytest` green with no GPU and no network.
-- [ ] 5.2 CI service containers and a unit-vs-integration pytest marker split: register a `integration` marker and make offline tests default; add Postgres and SeaweedFS service containers plus a pinned, cached Temporal test-server to the test job and run it with `-m integration`; a missing service makes the integration test fail (never silently skip). Adding a required job also updates `ci_gate.py`'s required list and `test_ci_gate.py` (R13, R14, D8). Verify: on a push the DB-integration, isolation, and storage-contract tests run (not skipped); `uv run pytest` offline still passes with no network.
+- [x] 5.1 In-memory object-store fake + the storage contract suite wired to CI (D2, D8, R13). No provider fakes in this phase — the text/Markdown path uses none. Verify: `pytest` green with no GPU and no network.
+- [x] 5.2 CI service containers and a unit-vs-integration pytest marker split: register a `integration` marker and make offline tests default; add Postgres and SeaweedFS service containers plus a pinned, cached Temporal test-server to the test job and run it with `-m integration`; a missing service makes the integration test fail (never silently skip). Adding a required job also updates `ci_gate.py`'s required list and `test_ci_gate.py` (R13, R14, D8). Verify: on a push the DB-integration, isolation, and storage-contract tests run (not skipped); `uv run pytest` offline still passes with no network.
 
 ## Rollout
 
