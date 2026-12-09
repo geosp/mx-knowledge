@@ -193,10 +193,12 @@ jobs:
           comment-summary-in-pr: never
           allow-licenses: >-
             Apache-2.0, MIT, MIT-0, BSD-2-Clause, BSD-3-Clause, ISC, PSF-2.0, Python-2.0,
-            MPL-2.0, Unlicense, 0BSD, CC0-1.0, Zlib, MIT-CMU
+            MPL-2.0, Unlicense, 0BSD, CC0-1.0, Zlib, MIT-CMU, PostgreSQL
           # typing-extensions (pulled in by mypy) is PSF-licensed, but GitHub's
           # license data adds GPL-1.0-or-later to it.
           allow-dependencies-licenses: pkg:pypi/typing-extensions
+          # asyncpg (SQLAlchemy's async Postgres driver) is under the PostgreSQL
+          # License, whose SPDX id is PostgreSQL.
 
 
   # Every job must succeed; a skipped job fails the gate. The only exception is a

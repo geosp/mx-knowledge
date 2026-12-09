@@ -5,7 +5,12 @@ description = "Self-hosted, modality-independent knowledge engine that acquires,
 readme = "README.md"
 requires-python = ">=3.11,<3.14"
 license = "MIT"
-dependencies = ["pydantic-settings>=2.6"]
+dependencies = [
+    "alembic>=1.20.1",
+    "asyncpg>=0.29",
+    "pydantic-settings>=2.6",
+    "sqlalchemy[asyncio]>=2.1.10",
+]
 
 [dependency-groups]
 dev = [
