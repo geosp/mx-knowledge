@@ -61,6 +61,12 @@ def test_ready_endpoint_reports_503_in_the_one_error_shape() -> None:
             assert response.status_code == 503
             assert set(response.json()) == {"error"}
             assert response.json()["error"]["code"] == "not_ready"
+            # The message is scrubbed: the driver's error text embeds the DSN's
+            # user/host/port, which must never reach a client (P03-M1, D7).
+            message = response.json()["error"]["message"]
+            assert message == "the system of record is unreachable"
+            for secret in ("127.0.0.1", ":1", "nobody", "asyncpg", "postgresql"):
+                assert secret not in message
             # /health (pure liveness) stays up even when the DB is not.
             assert (await client.get("/health")).status_code == 200
 

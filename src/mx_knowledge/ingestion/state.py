@@ -84,6 +84,7 @@ __all__ = [
     "InvalidTransition",
     "JobState",
     "can_transition",
+    "is_ready",
     "is_terminal",
     "transition",
 ]
