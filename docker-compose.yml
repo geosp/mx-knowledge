@@ -1,8 +1,8 @@
 # mx-knowledge local dev stack. Bring it up with:
 #   docker compose --env-file docker/.env up -d
 # Copy docker/.env.example to docker/.env first (dev-only secrets). Host ports
-# bind to 127.0.0.1 only. This is the Phase 01 infra only: the worker service is
-# added in Phase 02 and the API service in Phase 03 as their code exists.
+# bind to 127.0.0.1 only. This stack carries the infra plus the Phase 02 ingestion
+# worker (built from the Dockerfile); the API service is added in Phase 03.
 #
 # Concerns are kept separate: the app DB (pgvector) holds mx-knowledge data, a
 # dedicated Postgres holds Temporal's own workflow state (D1/d1 — Temporal never
@@ -105,6 +105,35 @@ services:
       timeout: 5s
       retries: 40
       start_period: 5s
+    restart: unless-stopped
+
+  worker:
+    # Phase 02: durable-ingestion worker. Builds the app image (see Dockerfile) and
+    # polls the namespaced ingestion queue. Uses in-network hostnames for its
+    # dependencies; credentials and names come from docker/.env. Apply migrations
+    # (alembic upgrade head) before starting it, as the dev stack assumes out-of-band
+    # schema management.
+    build: .
+    depends_on:
+      postgres:
+        condition: service_healthy
+      s3:
+        condition: service_healthy
+      temporal:
+        condition: service_healthy
+    environment:
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      DB_USER: ${DB_USER:-mx_knowledge}
+      DB_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in docker/.env}
+      DB_DATABASE: ${DB_DATABASE:-mx_knowledge}
+      OBJECT_STORE_ENDPOINT: http://s3:8333
+      OBJECT_STORE_REGION: ${OBJECT_STORE_REGION:-us-east-1}
+      OBJECT_STORE_BUCKET: ${OBJECT_STORE_BUCKET:-mx-knowledge}
+      OBJECT_STORE_ACCESS_KEY: ${OBJECT_STORE_ACCESS_KEY:?set OBJECT_STORE_ACCESS_KEY in docker/.env}
+      OBJECT_STORE_SECRET_KEY: ${OBJECT_STORE_SECRET_KEY:?set OBJECT_STORE_SECRET_KEY in docker/.env}
+      TEMPORAL_HOST: temporal:7233
+      TEMPORAL_NAMESPACE: ${TEMPORAL_NAMESPACE:-mx-knowledge}
     restart: unless-stopped
 
 volumes:
