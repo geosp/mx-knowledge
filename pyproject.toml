@@ -5,7 +5,13 @@ description = "Self-hosted, modality-independent knowledge engine that acquires,
 readme = "README.md"
 requires-python = ">=3.11,<3.14"
 license = "MIT"
-dependencies = []
+dependencies = [
+    "alembic>=1.20.1",
+    "asyncpg>=0.29",
+    "boto3>=1.44.21",
+    "pydantic-settings>=2.6",
+    "sqlalchemy[asyncio]>=2.1.10",
+]
 
 [dependency-groups]
 dev = [
@@ -26,6 +32,9 @@ module-name = "mx_knowledge"
 [tool.ruff]
 line-length = 100
 
+[tool.ruff.lint.isort]
+known-first-party = ["mx_knowledge", "conftest"]
+
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "SIM"]
 
@@ -40,7 +49,19 @@ mypy_path = "src"
 # module = ["untyped_package", "untyped_package.*"]
 # ignore_missing_imports = true
 
+# boto3/botocore (S3 adapter) and asyncpg (SQLAlchemy's async driver) ship no
+# py.typed marker.
+[[tool.mypy.overrides]]
+module = ["boto3", "boto3.*", "botocore", "botocore.*", "asyncpg", "asyncpg.*"]
+ignore_missing_imports = true
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 # tests/test_ci_gate.py imports the CI gate script directly.
 pythonpath = [".github/scripts"]
+# Offline tests run by default; DB/Temporal-backed tests carry the integration
+# marker and only run when selected (R13/R14). CI runs them with -m integration.
+addopts = "-m 'not integration'"
+markers = [
+    "integration: requires a managed service (Postgres/SeaweedFS/Temporal); skipped offline",
+]

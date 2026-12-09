@@ -1,0 +1,33 @@
+# Minimal service subset used only by the CI test job: Postgres (with pgvector)
+# and SeaweedFS (S3). The full local stack in ../../docker-compose.yml also runs
+# Temporal + UI, which the Phase 01 tests do not need. Bring up with:
+#   docker compose -f docker/ci-services.yml up -d --wait
+# and point the tests at localhost:5432 / localhost:8333.
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: mx_knowledge
+      POSTGRES_PASSWORD: ci-not-a-secret
+      POSTGRES_DB: mx_knowledge
+    ports:
+      - "127.0.0.1:5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U mx_knowledge -d mx_knowledge"]
+      interval: 3s
+      timeout: 5s
+      retries: 20
+      start_period: 5s
+
+  seaweedfs:
+    image: chrislusf/seaweedfs:4.53
+    command: ["server", "-dir=/data", "-s3", "-s3.port=8333", "-ip.bind=0.0.0.0"]
+    ports:
+      - "127.0.0.1:8333:8333"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8333/healthz"]
+      interval: 3s
+      timeout: 5s
+      retries: 20
+      start_period: 5s

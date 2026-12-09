@@ -4,6 +4,8 @@ Decisions about constraints, interfaces, tooling and process that are not record
 
 | Date | Decision | Reason |
 | --- | --- | --- |
+| 2026-12-09 | The pinned/cached Temporal test-server is deferred out of the CI test job to Phase 02 (Phase 01 CI runs only Postgres + SeaweedFS with `-m integration`) | Phase 01 has no Temporal integration test to use it, so an unused service would be unverifiable; the test-server joins the job with the first Temporal test. Also recorded in the plan's decision log. |
+| 2026-12-08 | Added `PostgreSQL` to the CI `licenses` allowlist (`.github/workflows/ci.yml`) | asyncpg (SQLAlchemy's async Postgres driver) is under the PostgreSQL License, SPDX `PostgreSQL`; the plan first mislabelled it Apache-2.0 |
 | 2026-12-08 | Reviews follow the `small` profile in `docs/reviews/README.md` | Sized to the project; change it here and in that file if the project grows |
 | 2026-12-08 | The project is licensed MIT | Owner's choice at setup. Revisit before inviting contributions or publishing a package. |
 | 2026-12-08 | Commits use the owner's chosen address (a GitHub noreply address by default), set in the repository's local Git config | Keeps a personal address out of the history of a repository that may become public |

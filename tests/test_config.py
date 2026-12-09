@@ -1,0 +1,42 @@
+"""Offline unit tests for the configuration layer (phase 01 task 1.1, R16)."""
+
+from __future__ import annotations
+
+import pytest
+from pydantic import ValidationError
+
+from mx_knowledge.config import (
+    DatabaseSettings,
+    IngestionSettings,
+    ObjectStoreSettings,
+    SecretsError,
+)
+
+
+def test_database_url_builds_from_parts() -> None:
+    db = DatabaseSettings(
+        host="db", port=5433, user="u", password="p", database="d", _env_file=None
+    )
+    assert db.url() == "postgresql+asyncpg://u:p@db:5433/d"
+
+
+def test_database_url_refuses_empty_password() -> None:
+    db = DatabaseSettings(password=None, _env_file=None)
+    with pytest.raises(SecretsError, match="DB_PASSWORD"):
+        db.url()
+
+
+def test_object_store_requires_credentials() -> None:
+    store = ObjectStoreSettings(access_key="", secret_key=None, _env_file=None)
+    with pytest.raises(SecretsError, match="OBJECT_STORE"):
+        store.validate_secrets()
+    ObjectStoreSettings(access_key="a", secret_key="b", _env_file=None).validate_secrets()
+
+
+def test_ingestion_bounds_positive() -> None:
+    s = IngestionSettings(_env_file=None)
+    assert s.max_request_body_bytes > 0
+    assert s.max_chunk_count > 0
+    assert "text/plain" in s.accepted_content_types
+    with pytest.raises(ValidationError):
+        IngestionSettings(max_chunk_count=0, _env_file=None)

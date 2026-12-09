@@ -73,7 +73,31 @@ jobs:
         with:
           version: ${{ env.UV_VERSION }}
       - run: uv sync --locked
-      - run: uv run pytest
+      # Offline unit suite: no services needed (integration tests deselected by
+      # the default marker filter). Must pass with no network/GPU (R13).
+      - name: Offline tests
+        run: uv run pytest
+      # Service-backed tests: Postgres + SeaweedFS. --wait blocks until the
+      # containers' healthchecks pass; a service that never becomes healthy makes
+      # the integration tests fail, never silently skip (R14). The Temporal
+      # time-skipping test server joins this job in Phase 02, with the first
+      # Temporal integration test that would use it.
+      - name: Start service containers
+        run: docker compose -f docker/ci-services.yml up -d --wait
+      - name: Integration tests
+        env:
+          DB_HOST: localhost
+          DB_PORT: "5432"
+          DB_USER: mx_knowledge
+          DB_PASSWORD: ci-not-a-secret
+          DB_DATABASE: mx_knowledge
+          OBJECT_STORE_ENDPOINT: http://localhost:8333
+          OBJECT_STORE_REGION: us-east-1
+          OBJECT_STORE_BUCKET: mx-knowledge
+          OBJECT_STORE_ACCESS_KEY: ci-access
+          OBJECT_STORE_SECRET_KEY: ci-not-a-secret
+        run: uv run pytest -o addopts="" -m integration
+
 
   agents-sync:
     runs-on: ubuntu-latest
@@ -193,10 +217,12 @@ jobs:
           comment-summary-in-pr: never
           allow-licenses: >-
             Apache-2.0, MIT, MIT-0, BSD-2-Clause, BSD-3-Clause, ISC, PSF-2.0, Python-2.0,
-            MPL-2.0, Unlicense, 0BSD, CC0-1.0, Zlib, MIT-CMU
+            MPL-2.0, Unlicense, 0BSD, CC0-1.0, Zlib, MIT-CMU, PostgreSQL
           # typing-extensions (pulled in by mypy) is PSF-licensed, but GitHub's
           # license data adds GPL-1.0-or-later to it.
           allow-dependencies-licenses: pkg:pypi/typing-extensions
+          # asyncpg (SQLAlchemy's async Postgres driver) is under the PostgreSQL
+          # License, whose SPDX id is PostgreSQL.
 
 
   # Every job must succeed; a skipped job fails the gate. The only exception is a
