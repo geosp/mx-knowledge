@@ -153,6 +153,14 @@ class KnowledgeItemService:
                 int(total or 0),
             )
 
+    async def get_version(
+        self, *, knowledge_base_id: uuid.UUID | str | None, version_id: uuid.UUID
+    ) -> ContentVersion | None:
+        scope = KnowledgeBaseScope.parse(knowledge_base_id)
+        async with self._db.session() as session:
+            uow = KnowledgeBaseUnitOfWork.open(session, scope.knowledge_base_id)
+            return await uow.get(ContentVersion, version_id)
+
     async def list_chunks(
         self,
         *,
