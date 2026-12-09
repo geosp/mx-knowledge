@@ -166,16 +166,37 @@ def test_kb_scope_refuses_cross_base_parent_reference(db_url: str, fresh_schema:
                 with pytest.raises(IntegrityError):
                     await session.commit()
 
-            # The two illegal writes left nothing behind; only base B's chain
-            # exists, and it is fully intact.
+            # A KnowledgeItem in base A may not reference base B's source.
             async with provider.session() as session:
-                assert (
-                    await session.scalar(
+                uow_a = KnowledgeBaseUnitOfWork.open(session, kb_a)
+                bad_item = KnowledgeItem(source_id=b["source"], modality="text")
+                await uow_a.add(bad_item)
+                with pytest.raises(IntegrityError):
+                    await session.commit()
+
+            # A ContentVersion in base A may not reference base B's knowledge item.
+            async with provider.session() as session:
+                uow_a = KnowledgeBaseUnitOfWork.open(session, kb_a)
+                bad_version = ContentVersion(
+                    knowledge_item_id=b["item"],
+                    normalized_checksum="deadbeef",
+                    processing_version="v1",
+                    config_hash="cfg-x",
+                )
+                await uow_a.add(bad_version)
+                with pytest.raises(IntegrityError):
+                    await session.commit()
+
+            # All four illegal parent writes left nothing behind; only base B's
+            # chain exists, and it is fully intact.
+            async with provider.session() as session:
+                for model in (Source, KnowledgeItem, ContentVersion, ContentChunk):
+                    count = await session.scalar(
                         select(func.count())
-                        .select_from(Source)
-                        .where(Source.knowledge_base_id == kb_a)
+                        .select_from(model)
+                        .where(model.knowledge_base_id == kb_a)
                     )
-                ) == 0
+                    assert count == 0, f"{model.__tablename__} leaked into base A"
 
     asyncio.run(run())
 

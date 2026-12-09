@@ -97,36 +97,51 @@ def test_concurrent_same_bytes_registration_converges(db_url: str, fresh_schema:
     # R5/D9/Task 4.3: two concurrent registrations of the SAME bytes in one base
     # must converge to one ``present`` row. The find-then-insert form makes the
     # loser raise a UniqueViolation on uq_artifact_knowledge_base_id_checksum;
-    # ON CONFLICT DO NOTHING makes it converge inline.
+    # ON CONFLICT DO NOTHING makes it converge inline. This test is red on the
+    # old find-then-insert code and green on the ON CONFLICT fix, and it forces
+    # the two INSERTs to actually overlap rather than relying on event-loop timing.
     data = b"concurrent identical payload"
 
     async def run() -> None:
         async with _provider(db_url) as provider:
             kb = await _make_kb(provider)
             store = InMemoryBlobStore()
-            # Make the INSERT race deterministic (asyncio would otherwise let one
-            # coroutine commit before the other's find runs): warm both sessions'
-            # connections so neither find is delayed by connect setup, then gate
-            # each task's first (pre-insert) find on a barrier so both see "no
-            # row" before either inserts. Only the first find is gated, so the
-            # fixed path's post-insert re-find is not blocked.
-            gate = asyncio.Barrier(2)
+            # Two deterministic synchronisation points (asyncio alone lets one
+            # coroutine finish before the other starts):
+            #  - insert_gate pairs the two execute_insert calls, so both
+            #    ``INSERT … ON CONFLICT`` statements are dispatched while neither
+            #    has committed → PostgreSQL's block-then-skip concurrency runs.
+            #  - find_gate pairs each task's FIRST find. On the fixed code that
+            #    sole find is the post-insert re-find; on the pre-fix
+            #    find-then-insert code it is the pre-insert read, so both read
+            #    "no row" and their INSERTs collide (the regression we catch).
+            # Connections are warmed first so neither find/insert is delayed by
+            # connect setup, which would otherwise desynchronise the gates.
+            insert_gate = asyncio.Barrier(2)
+            find_gate = asyncio.Barrier(2)
 
             async def race() -> Artifact | BaseException:
                 async with provider.session() as session:
                     uow = KnowledgeBaseUnitOfWork.open(session, kb)
                     await uow.find(Artifact, checksum="warm-up-no-such-checksum")
+
                     real_find = uow.find
-                    entered = False
+                    real_insert = uow.execute_insert
+                    found_once = False
 
                     async def find(*args: object, **kwargs: object) -> Artifact | None:
-                        nonlocal entered
-                        if not entered:
-                            entered = True
-                            await gate.wait()
+                        nonlocal found_once
+                        if not found_once:
+                            found_once = True
+                            await find_gate.wait()
                         return await real_find(*args, **kwargs)
 
+                    async def execute_insert(stmt: object) -> None:
+                        await insert_gate.wait()
+                        await real_insert(stmt)
+
                     uow.find = find  # type: ignore[method-assign]
+                    uow.execute_insert = execute_insert  # type: ignore[method-assign]
                     return await register_artifact(uow, store, data=data, content_type="text/plain")
 
             results = await asyncio.gather(race(), race(), return_exceptions=True)

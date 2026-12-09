@@ -31,8 +31,10 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from mx_knowledge.persistence.base import Base, TimestampMixin, UUIDPkMixin
 
-# The artifact lifecycle states, the single source of truth for the status CHECK
-# constraint below (IN8).
+# The artifact lifecycle states: the single source of truth for the ORM's status
+# CHECK below (IN8). Migration 0002 carries an equivalent hand-written copy of
+# the literal (migrations are self-contained point-in-time snapshots); if a state
+# is ever added here, the migration and `alembic check` must be updated to match.
 ARTIFACT_STATUSES = ("pending", "present")
 _STATUS_CHECK = "status IN (" + ",".join(f"'{s}'" for s in ARTIFACT_STATUSES) + ")"
 
