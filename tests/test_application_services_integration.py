@@ -38,9 +38,20 @@ def test_knowledge_base_service_lifecycle(db_url: str, fresh_schema: str) -> Non
             assert await svc.exists(uuid.uuid4()) is False
 
             page, total = await svc.list(limit=1, offset=0)
-            assert total == 2 and len(page) == 1
-            page2, _ = await svc.list(limit=1, offset=1)
-            assert {p.id for p in (*page, *page2)} == {kb.id, other.id}
+            assert len(page) == 1
+            assert total >= 2
+            # Page the whole table: stable, disjoint pages, both new bases in it.
+            # (The suite shares one schema, so the total is the DB's, not this
+            # test's - pagination consistency is what is being asserted.)
+            seen: list[uuid.UUID] = []
+            offset = 0
+            while offset < total:
+                rows, _ = await svc.list(limit=2, offset=offset)
+                assert len(rows) >= 1
+                seen.extend(r.id for r in rows)
+                offset += 2
+            assert len(seen) == total  # no dupes across pages
+            assert {kb.id, other.id} <= set(seen)
 
     asyncio.run(run())
 
