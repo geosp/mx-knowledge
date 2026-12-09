@@ -1,0 +1,111 @@
+# mx-knowledge local dev stack. Bring it up with:
+#   docker compose --env-file docker/.env up -d
+# Copy docker/.env.example to docker/.env first (dev-only secrets). Host ports
+# bind to 127.0.0.1 only. This is the Phase 01 infra only: the worker service is
+# added in Phase 02 and the API service in Phase 03 as their code exists.
+#
+# Concerns are kept separate: the app DB (pgvector) holds mx-knowledge data, a
+# dedicated Postgres holds Temporal's own workflow state (D1/d1 — Temporal never
+# stores domain data), and SeaweedFS is the S3-compatible artifact store (D2).
+
+services:
+  postgres:
+    # pgvector-enabled now (unused this slice) to avoid a later image/data swap.
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: ${DB_USER:-mx_knowledge}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in docker/.env}
+      POSTGRES_DB: ${DB_DATABASE:-mx_knowledge}
+    ports:
+      - "127.0.0.1:${DB_PORT:-5432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-mx_knowledge} -d ${DB_DATABASE:-mx_knowledge}"]
+      interval: 3s
+      timeout: 5s
+      retries: 40
+      start_period: 10s
+    restart: unless-stopped
+
+  temporal-db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: temporal
+      POSTGRES_PASSWORD: ${TEMPORAL_DB_PASSWORD:?set TEMPORAL_DB_PASSWORD in docker/.env}
+    volumes:
+      - temporaldata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U temporal"]
+      interval: 3s
+      timeout: 5s
+      retries: 40
+      start_period: 10s
+    restart: unless-stopped
+
+  temporal:
+    # auto-setup creates the temporal / temporal_visibility schemas and the
+    # namespace in one container.
+    image: temporalio/auto-setup:latest
+    environment:
+      DB: postgres12
+      DB_PORT: "5432"
+      POSTGRES_SEEDS: temporal-db
+      POSTGRES_USER: temporal
+      POSTGRES_PWD: ${TEMPORAL_DB_PASSWORD:?set TEMPORAL_DB_PASSWORD in docker/.env}
+      DBNAME: temporal
+      VISIBILITY_DBNAME: temporal_visibility
+      TEMPORAL_NAMESPACE: ${TEMPORAL_NAMESPACE:-mx-knowledge}
+      TEMPORAL_ADDRESS: temporal:7233
+    ports:
+      - "127.0.0.1:${TEMPORAL_PORT:-7233}:7233"
+    healthcheck:
+      test: ["CMD", "temporal", "operator", "cluster", "health"]
+      interval: 3s
+      timeout: 5s
+      retries: 60
+      start_period: 15s
+    depends_on:
+      temporal-db:
+        condition: service_healthy
+    restart: unless-stopped
+
+  temporal-ui:
+    image: temporalio/ui:2.58.1
+    environment:
+      TEMPORAL_ADDRESS: temporal:7233
+      TEMPORAL_CORS_ORIGINS: http://localhost:3000
+    ports:
+      - "127.0.0.1:${TEMPORAL_UI_PORT:-8080}:8080"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/"]
+      interval: 3s
+      timeout: 5s
+      retries: 40
+    depends_on:
+      temporal:
+        condition: service_healthy
+    restart: unless-stopped
+
+  s3:
+    image: chrislusf/seaweedfs:4.53
+    command: ["server", "-dir=/data", "-s3", "-s3.port=8333", "-ip.bind=0.0.0.0", "-master.volumeSizeLimitMB=256"]
+    environment:
+      AWS_ACCESS_KEY_ID: ${OBJECT_STORE_ACCESS_KEY:?set OBJECT_STORE_ACCESS_KEY in docker/.env}
+      AWS_SECRET_ACCESS_KEY: ${OBJECT_STORE_SECRET_KEY:?set OBJECT_STORE_SECRET_KEY in docker/.env}
+    ports:
+      - "127.0.0.1:${OBJECT_STORE_PORT:-8333}:8333"
+    volumes:
+      - seaweeddata:/data
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8333/healthz"]
+      interval: 3s
+      timeout: 5s
+      retries: 40
+      start_period: 5s
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  temporaldata:
+  seaweeddata:
