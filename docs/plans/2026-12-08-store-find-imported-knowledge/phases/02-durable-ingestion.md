@@ -1,7 +1,7 @@
 ---
 phase: 2
 title: Durable text/Markdown ingestion
-status: impl-reviewed
+status: done
 branch: feat/4-durable-text-ingestion
 base: b684dc2353605beb05a67488e3a2a0d42900cffd
 delivers: [R3, R6, R7, R8, R9, R11]
