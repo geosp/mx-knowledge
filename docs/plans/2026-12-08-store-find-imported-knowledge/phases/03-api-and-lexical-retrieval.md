@@ -1,7 +1,7 @@
 ---
 phase: 3
 title: Foundational API and lexical retrieval
-status: impl-reviewed
+status: done
 branch: feat/4-foundational-api-lexical-retrieval
 base: fcef682194c90eb11d9239ecf145b24dacf1c0d7
 delivers: [R1, R5, R6, R8, R10, R11, R12, R15, R16, R3]

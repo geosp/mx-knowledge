@@ -382,3 +382,6 @@ The round-1 Major (P03-M1) and the closed Nits (N1/N2/N3/N4/N6) were independent
 | P03-R2-N5 | Nit | Contract | D7 | `ReadinessService.check()` catches bare `Exception`, so a non-connectivity fault also reads "unreachable" | accepted: correct for a readiness signal (any DB fault ⇒ not ready); the DSN-scrub comment is accurate; masking real faults is the intended coarse signal |
 
 Status: no Blocker or Major; the round-1 Major and its Nits confirmed closed; three round-2 Nits fixed (`2322862`, each non-echo test verified red-then-green) and two accepted with reasons. Offline 108 passed; integration 58 passed (live Postgres + Temporal); `plan-tool check` 0/0. No new Majors → **converged**. `impl_review.status` → passed; `rounds` → 2; phase status → impl-reviewed.
+
+## 2026-12-09 · done · phase 03
+`plan-tool gate done ... 03` = PASS. Required verification complete: offline 108 passed, integration 58 passed (live Postgres + Temporal test-server), mypy clean (43 files), `ruff check`/`format` clean, `sync_agents --check` ok; phase 3.1 HTTP e2e demo and 3.2 failure-scenario checks run green against the live stack (`docs/demos/2026-12-09-phase-03-api-http-e2e/`, `docs/demos/2026-12-09-phase-03-failure-scenarios/`). Phase status → done. All three phases done (31/31 tasks) → plan status → implemented. Next: PR for `feat/4-foundational-api-lexical-retrieval`.
