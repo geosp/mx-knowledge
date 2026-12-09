@@ -45,8 +45,10 @@ services:
 
   temporal:
     # auto-setup creates the temporal / temporal_visibility schemas and the
-    # namespace in one container.
-    image: temporalio/auto-setup:latest
+    # namespace in one container. Pinned by digest to the exact image :latest
+    # resolved to when the dev stack was first built (Temporal Server 1.29.1);
+    # never :latest, so a rebuild is reproducible and can't silently drift.
+    image: temporalio/auto-setup@sha256:9be7b8d98f60d00f4f2ff74731c071a17848d8182bbc8429e314a24c94ea105b
     environment:
       DB: postgres12
       DB_PORT: "5432"
