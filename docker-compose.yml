@@ -44,10 +44,12 @@ services:
     restart: unless-stopped
 
   temporal:
-    # auto-setup creates the temporal / temporal_visibility schemas and the
-    # namespace in one container. Pinned by digest to the exact image :latest
-    # resolved to when the dev stack was first built (Temporal Server 1.29.1);
-    # never :latest, so a rebuild is reproducible and can't silently drift.
+    # auto-setup creates the temporal / temporal_visibility schemas (and the
+    # built-in `default` namespace) in one container; the app namespace is
+    # registered once by the temporal-namespace one-shot below. Pinned by digest
+    # to the exact image :latest resolved to when the dev stack was first built
+    # (Temporal Server 1.29.1); never :latest, so a rebuild is reproducible and
+    # can't silently drift.
     image: temporalio/auto-setup@sha256:9be7b8d98f60d00f4f2ff74731c071a17848d8182bbc8429e314a24c94ea105b
     environment:
       DB: postgres12
@@ -71,6 +73,26 @@ services:
       temporal-db:
         condition: service_healthy
     restart: unless-stopped
+
+  temporal-namespace:
+    # One-shot: registers the app namespace. auto-setup provisions only the
+    # built-in `default` namespace, so without this the worker crash-loops with
+    # "Namespace ... not found" (found by the Phase 02 manual check).
+    # Idempotent: describe succeeds -> the create never runs.
+    image: temporalio/auto-setup@sha256:9be7b8d98f60d00f4f2ff74731c071a17848d8182bbc8429e314a24c94ea105b
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >-
+        temporal operator namespace describe --address temporal:7233 -n
+        "$${TEMPORAL_NAMESPACE:-mx-knowledge}" || temporal operator namespace
+        create --address temporal:7233 --retention 1d -n
+        "$${TEMPORAL_NAMESPACE:-mx-knowledge}"
+    environment:
+      TEMPORAL_NAMESPACE: ${TEMPORAL_NAMESPACE:-mx-knowledge}
+    depends_on:
+      temporal:
+        condition: service_healthy
+    restart: "no"
 
   temporal-ui:
     image: temporalio/ui:2.58.1
@@ -121,6 +143,8 @@ services:
         condition: service_healthy
       temporal:
         condition: service_healthy
+      temporal-namespace:
+        condition: service_completed_successfully
     environment:
       DB_HOST: postgres
       DB_PORT: "5432"
