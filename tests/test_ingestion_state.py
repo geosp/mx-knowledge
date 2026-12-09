@@ -10,11 +10,24 @@ from mx_knowledge.ingestion.state import (
     InvalidTransition,
     JobState,
     can_transition,
+    is_ready,
     is_terminal,
     transition,
 )
 
 ALL_STATES = set(JobState)
+
+
+def test_is_ready_is_the_single_readiness_predicate() -> None:
+    # R15/D6: searchability keys on the creating job being ready; every consumer
+    # (the SQL predicate and the API's `searchable` flag) shares this one owner.
+    assert is_ready("ready") is True
+    assert is_ready(JobState.READY) is True
+    assert is_ready("queued") is False
+    assert is_ready("processing") is False
+    assert is_ready("failed") is False
+    assert is_ready("cancelled") is False
+    assert is_ready(None) is False
 
 
 def test_state_vocabulary_has_no_indexing_state() -> None:

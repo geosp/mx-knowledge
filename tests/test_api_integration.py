@@ -22,7 +22,7 @@ from sqlalchemy import func, select
 from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import Worker
 
-from conftest import _provider
+from conftest import _make_kb, _provider
 from mx_knowledge.activities.ingestion import IngestionActivities
 from mx_knowledge.api.app import create_app
 from mx_knowledge.config import (
@@ -502,5 +502,54 @@ def test_cancellation_over_http_settles_cancelled(db_url: str, fresh_schema: str
 
             after = await ctx.client.get(f"/v1/ingestions/{job['id']}", headers=_kb_header(kb))
             assert after.json()["state"] == "cancelled"
+
+    asyncio.run(run())
+
+
+def test_failed_start_maps_to_500_start_failed_and_marks_the_job_failed(
+    db_url: str, fresh_schema: str
+) -> None:
+    # P03-N4: the HTTP face of R8's start-failure rule. A Temporal start that
+    # errors after the job row commits must surface as the `start_failed` code
+    # (the retry-same-key contract) and leave the job observably `failed`.
+    class _FailStartClient:
+        async def start_workflow(self, *args: object, **kwargs: object) -> None:
+            raise RuntimeError("temporal unreachable")
+
+    async def run() -> None:
+        async with _provider(db_url) as provider:
+            kb = await _make_kb(provider)
+            settings = Settings(
+                database=DatabaseSettings(),
+                object_store=ObjectStoreSettings(),
+                temporal=TemporalSettings(),
+                ingestion=IngestionSettings(),
+            )
+            app = create_app(
+                settings=settings,
+                db=provider,
+                store=InMemoryBlobStore(),
+                temporal_client=_FailStartClient(),  # type: ignore[arg-type]
+            )
+            transport = httpx.ASGITransport(app=app)  # type: ignore[arg-type]
+            async with httpx.AsyncClient(transport=transport, base_url="http://api") as client:
+                response = await _post_ingestion(client, kb, key="boom", data=b"never runs")
+                assert response.status_code == 500, response.text
+                assert _error_code(response) == "start_failed"
+                assert "idempotency key" in response.json()["error"]["message"]
+                # The job the service recorded is `failed`, readable through the API.
+                async with provider.session() as session:
+                    row = (
+                        (
+                            await session.execute(
+                                select(IngestionJob).where(IngestionJob.knowledge_base_id == kb)
+                            )
+                        )
+                        .scalars()
+                        .first()
+                    )
+                    assert row is not None and row.state == "failed"
+                status = await client.get(f"/v1/ingestions/{row.id}", headers=_kb_header(kb))
+                assert status.status_code == 200 and status.json()["state"] == "failed"
 
     asyncio.run(run())

@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Request
-from sqlalchemy import text
 
 from mx_knowledge.api.deps import get_state
 from mx_knowledge.api.errors import ApiError
 from mx_knowledge.api.models import HealthRead
+from mx_knowledge.readiness import ReadinessError, ReadinessService
 
 router = APIRouter(tags=["health"])
 
@@ -20,16 +20,14 @@ async def health() -> HealthRead:
 
 @router.get("/ready", response_model=HealthRead)
 async def ready(request: Request) -> HealthRead:
-    """Readiness: a real round-trip to the system of record (Postgres, D1).
+    """Readiness via the readiness service - no SQL in a handler (D7, P03-M1).
 
-    The object store is deliberately not probed here: its failures are transient
-    by contract and converge through ingestion retries (D2/R5), so gating
+    The object store is deliberately not probed: its failures are transient by
+    contract and converge through ingestion retries (D2/R5), so gating
     ``/ready`` on it would flap the readiness signal without helping callers.
     """
-    state = get_state(request)
     try:
-        async with state.db.session() as session:
-            await session.execute(text("SELECT 1"))
-    except Exception as exc:
+        await ReadinessService(get_state(request).db).check()
+    except ReadinessError as exc:
         raise ApiError(503, "not_ready", "the system of record is unreachable") from exc
     return HealthRead(status="ready")

@@ -9,9 +9,12 @@ with an empty credential.
 from __future__ import annotations
 
 from functools import lru_cache
+from typing import Annotated
 
 from pydantic import BaseModel, Field, field_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+
+from mx_knowledge.ingestion.contract import TEXT_MEDIA_TYPES
 
 
 class SecretsError(ValueError):
@@ -81,15 +84,41 @@ class IngestionSettings(BaseSettings):
     max_request_body_bytes: int = 10 * 1024 * 1024
     max_chunk_count: int = 20_000
     max_chunk_chars: int = 4000
-    accepted_content_types: list[str] = Field(
+    accepted_content_types: Annotated[list[str], NoDecode] = Field(
         default_factory=lambda: ["text/plain", "text/markdown"]
     )
+
+    @field_validator("accepted_content_types", mode="before")
+    @classmethod
+    def _split_csv(cls, value: object) -> object:
+        # P03-N6: accept a comma-separated env string (INGESTION_ACCEPTED_CONTENT_TYPES)
+        # as well as a JSON list, so the field can be set the way other list-free env
+        # settings are configured. NoDecode stops pydantic-settings from forcing JSON.
+        if isinstance(value, str):
+            return [part.strip() for part in value.split(",") if part.strip()]
+        return value
 
     @field_validator("max_request_body_bytes", "max_chunk_count", "max_chunk_chars")
     @classmethod
     def _positive(cls, value: int) -> int:
         if value <= 0:
             raise ValueError("must be a positive integer")
+        return value
+
+    @field_validator("accepted_content_types")
+    @classmethod
+    def _text_only(cls, value: list[str]) -> list[str]:
+        # P03-N6: only the text family may be configured as accepted input.
+        # Widening this to a reserved type (PDF, audio, ...) would route those
+        # bytes to the TEXT provider and store them raw; those types belong to
+        # later plans that build their real provider adapters (D4/D5).
+        unaccepted = sorted(set(value) - TEXT_MEDIA_TYPES)
+        if unaccepted:
+            raise ValueError(
+                "accepted_content_types may only list this slice's text media types "
+                f"({', '.join(sorted(TEXT_MEDIA_TYPES))}); "
+                f"got non-text types: {', '.join(unaccepted)}"
+            )
         return value
 
 

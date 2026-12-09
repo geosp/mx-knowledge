@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 from pydantic import ValidationError
+from pydantic_settings.exceptions import SettingsError
 
 from mx_knowledge.config import (
     DatabaseSettings,
@@ -40,3 +41,13 @@ def test_ingestion_bounds_positive() -> None:
     assert "text/plain" in s.accepted_content_types
     with pytest.raises(ValidationError):
         IngestionSettings(max_chunk_count=0, _env_file=None)
+
+
+def test_accepted_content_types_are_text_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    # P03-N6: widening the accepted list to a reserved type would route it to the
+    # TEXT provider and store raw bytes - the config itself must refuse that.
+    monkeypatch.setenv("INGESTION_ACCEPTED_CONTENT_TYPES", "text/plain,application/pdf")
+    with pytest.raises((ValidationError, SettingsError)):
+        IngestionSettings()
+    monkeypatch.setenv("INGESTION_ACCEPTED_CONTENT_TYPES", "text/plain,text/markdown")
+    assert IngestionSettings().accepted_content_types == ["text/plain", "text/markdown"]

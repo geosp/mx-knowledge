@@ -20,6 +20,7 @@ from mx_knowledge.knowledge_bases.service import KnowledgeBaseService
 from mx_knowledge.knowledge_items.service import KnowledgeItemService
 from mx_knowledge.persistence.models import IngestionJob
 from mx_knowledge.persistence.repository import MissingKnowledgeBaseScope
+from mx_knowledge.readiness import ReadinessService
 from mx_knowledge.storage.memory import InMemoryBlobStore
 
 pytestmark = pytest.mark.integration
@@ -182,5 +183,16 @@ def test_cancel_by_id_shares_the_committed_state_cas(db_url: str, fresh_schema: 
                 knowledge_base_id=str(kb), job_id=str(outcome.job_id)
             )
             assert reported == "ready"
+
+    asyncio.run(run())
+
+
+def test_readiness_service_probe_succeeds_on_the_live_database(
+    db_url: str, fresh_schema: str
+) -> None:
+    # P03-M1: the /ready probe lives in a service callable without FastAPI.
+    async def run() -> None:
+        async with _provider(db_url) as provider:
+            await ReadinessService(provider).check()  # must not raise
 
     asyncio.run(run())

@@ -35,9 +35,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import BindParameter
 from sqlalchemy.sql.functions import Function
 
+from mx_knowledge.ingestion.state import JobState
 from mx_knowledge.persistence.db import SessionProvider
 from mx_knowledge.persistence.models import ContentChunk, ContentVersion, IngestionJob
 from mx_knowledge.persistence.repository import KnowledgeBaseScope
+
+_READY = JobState.READY.value  # the persisted string; the predicate owner is state.is_ready
 
 
 def _tsquery(query: BindParameter[Any]) -> Function[Any]:
@@ -113,7 +116,7 @@ class LexicalSearchService:
             )
             .where(
                 ContentChunk.knowledge_base_id == kb,
-                IngestionJob.state == "ready",
+                IngestionJob.state == _READY,
                 # the contains-timestamp operator the search_vector index is for;
                 # note the per-row regconfig keeps the tsquery non-constant, so the
                 # planner may still seq-scan at this scale (correctness first, index

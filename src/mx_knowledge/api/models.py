@@ -7,6 +7,7 @@ from datetime import datetime
 
 from pydantic import BaseModel, Field
 
+from mx_knowledge.ingestion.state import is_ready
 from mx_knowledge.knowledge_items.service import ChunkView, VersionView
 from mx_knowledge.persistence.models import IngestionJob, KnowledgeBase, KnowledgeItem
 from mx_knowledge.retrieval.lexical import SearchHit
@@ -109,7 +110,7 @@ class VersionRead(BaseModel):
             config_hash=view.config_hash,
             ingestion_job_id=view.ingestion_job_id,
             ingestion_job_state=view.ingestion_job_state,
-            searchable=view.ingestion_job_state == "ready",
+            searchable=is_ready(view.ingestion_job_state),
         )
 
 
