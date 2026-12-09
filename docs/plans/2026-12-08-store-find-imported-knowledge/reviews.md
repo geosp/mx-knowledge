@@ -177,3 +177,29 @@ No Blockers; every Major fixed in-plan. `plan-tool check`: 0 errors / 0 warnings
 
 ## 2026-12-08 · approved · plan (all phases)
 `plan-tool gate approve` = PASS. Plan status → approved, all three phases approved (design_review passed r4). Next: `/impl-plan start 01`. The plan folder must still reach `main` via its PR before the merge/approval is on the default branch (docs/reviews/README.md gate rule 2).
+
+## 2026-12-09 · impl-review · phase 01 · round 1 · changes-requested
+Diff base: `6ebba7e6a1852c027bd5850d8f13372e03436925` → HEAD `f57eba91` (clean tree).
+Reviewers (fresh-context read-only subagents): Contract ✅ · Failure/retry ✅ · Scope/composition ✅ (reports: docs/reviews/2026-12-08-store-find-imported-knowledge/raw/impl-review-01-{contract,failure-retry,scope-composition}.md).
+Mechanical check: `plan-tool check` 0 errors / 0 warnings; 14/14 tasks ticked; every delivered requirement (R1,R2,R4,R5,R13,R14) has scenarios and enforcing code; no requirement in `delivers` is undefined in plan.md.
+All three lenses independently confirmed the same two Majors (M1, M2); Scope added a third (M3). The KB-isolation mutation test, the live trigger/GIN probe, the both-backend contract suite, and the migration round-trip were verified live.
+
+| ID | Sev | Lens | Concern | Finding (one line) | Proposed action | Resolution |
+| --- | --- | --- | --- | --- | --- | --- |
+| IM1 | Major | Contract/Failure/Scope | R5 / D9 / Task 4.3 | `register_artifact` is find-then-insert (no `ON CONFLICT`), so two concurrent same-bytes registrations make the loser raise `IntegrityError` instead of converging inline | Fix: write the pending artifact row with `INSERT … ON CONFLICT (knowledge_base_id, checksum) DO NOTHING` then re-select (or catch `IntegrityError` → re-`find`); add a concurrent-`gather` convergence test | open |
+| IM2 | Major | Contract/Failure/Scope | R1 / Task 2.3 | The KB filter guards only the entity's own `knowledge_base_id`, not parent FK targets; a scoped write can link a row to another base's parent (demonstrated on live DB) | Fix: composite FKs `(knowledge_base_id, parent_id) → parent(knowledge_base_id, id)` on source/artifact, knowledge_item/source, content_version/knowledge_item, content_chunk/content_version (+ matching parent UNIQUE `(id, knowledge_base_id)`), and a cross-base-parent write test | open |
+| IM3 | Major | Scope | D1 / R9 / Task 2.2 | The `tsvector` trigger is never exercised by a test; `search_vector` population and per-row `regconfig` are only metadata-checked, so a broken trigger ships green | Fix: integration test asserting a inserted chunk's `search_vector` is populated and matches `@@ plainto_tsquery`, across two regconfigs | open |
+| IN1 | Nit | Contract | R4 | "content version never mutated" has no DB guard; only the reprocess pattern is tested | contest/defer: no mutation code exists this slice; guard is a Phase 02 writer concern (record as a follow-up comment) | open |
+| IN2 | Nit | Contract/Failure/Scope | Task 5.2 / R14 | task text still says "Temporal test-server" though deferred; deviation logged only in plan.md decision log | Fix: add the phase-file note + a project decision-log line (defer reason already in plan decision log) | open |
+| IN3 | Nit | Contract | Task 1.2 | `temporalio/auto-setup:latest` is the only unpinned image in the dev stack | Fix: pin to a resolved digest/tag | open |
+| IN4 | Nit | Contract | R1 | no repo test for "nonexistent base → empty, no leak" | Fix: one-line nonexistent-id test | open |
+| IN5 | Nit | Contract | R5 | no test injects a put/store failure to prove "no orphan artifact row" | Fix: failing-store test asserting zero artifact rows | open |
+| IN6 | Nit | Contract | D2 | `ensure_bucket` leaks raw SDK errors; `CorruptError` only produced by the fake | Fix: route `ensure_bucket` through `_translate` (or note as test-only) | open |
+| IN7 | Nit | Contract | Task 1.1 | `.env.example` comment says comma-separated for a JSON-array `list[str]` setting | Fix: correct the comment | open |
+| IN8 | Nit | Contract | Task 2.1 | `ARTIFACT_STATUSES` constant unused; its test asserts it equals itself | Fix: use it in the constraint or drop the tautological test | open |
+| IN9 | Nit | Contract/Failure/Scope | Task 4.3 / D8 | test helpers `_provider`/`_make_kb`/`_sha` duplicated across integration files and reimplement `content_key` | Fix: move to `tests/conftest.py` | open |
+| IN10 | Nit | Contract/Scope | D1 / R9 | chunk `regconfig` not tied to KB `language`; trigger silently defaults to english | Fix: tie regconfig to base language in the Phase 02 writer; note in code | open |
+| IN11 | Nit | Contract | Task 5.2 | `fresh_schema` runs `downgrade base` against whatever DB is configured (local footgun) | Fix: guard/skip when the target is not a test DB | open |
+| IN12 | Nit | Failure | D2 / R16 | register puts the bytes itself; D3/d2 split put (service) from row (activity) | defer: Phase 02 reorganizes; record as a follow-up note | open |
+
+Status: all three reviewers completed. Three Majors open → `impl_review.status: changes-requested`. Not yet asked which fixes to apply.
