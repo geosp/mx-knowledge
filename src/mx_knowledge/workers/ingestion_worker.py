@@ -46,7 +46,11 @@ async def build_worker(client: Client, settings: Settings) -> Worker:
         client,
         task_queue=ingest_queue(settings.temporal.queue_prefix),
         workflows=WORKFLOWS,
-        activities=[activities.register_artifact, activities.create_version_and_chunks],
+        activities=[
+            activities.register_artifact,
+            activities.create_version_and_chunks,
+            activities.finalize_failure,
+        ],
     )
 
 
