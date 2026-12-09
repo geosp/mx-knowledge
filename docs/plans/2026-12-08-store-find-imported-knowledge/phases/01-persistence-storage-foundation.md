@@ -1,7 +1,7 @@
 ---
 phase: 1
 title: Persistence and storage foundation
-status: impl-reviewed
+status: done
 branch: docs/store-find-imported-knowledge-plan
 base: 6ebba7e6a1852c027bd5850d8f13372e03436925
 delivers: [R1, R2, R4, R5, R13, R14]
