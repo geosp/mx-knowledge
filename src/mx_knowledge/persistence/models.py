@@ -122,6 +122,11 @@ class KnowledgeItem(KnowledgeBaseScopedMixin, UUIDPkMixin, TimestampMixin, Base)
     __table_args__ = (
         # Parent target for the KB-scoped composite FK on content_version (IM2/R1).
         UniqueConstraint("knowledge_base_id", "id"),
+        # One knowledge item per source, enforced at the DB (R6): a concurrent or
+        # retried create converges on one item via INSERT … ON CONFLICT, the same
+        # effectively-once mechanism as artifact/source. Reprocessing adds a new
+        # *version* to this item (R4), never a second item for the source.
+        UniqueConstraint("knowledge_base_id", "source_id"),
         # An item may only point at a source in its own base (IM2/R1).
         ForeignKeyConstraint(
             ["knowledge_base_id", "source_id"],
