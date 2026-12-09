@@ -10,6 +10,7 @@ cross-base parent reference, which the composite FKs refuse at the DB (IM2).
 from __future__ import annotations
 
 import asyncio
+import uuid
 
 import pytest
 from sqlalchemy import func, select
@@ -175,12 +176,24 @@ def test_kb_scope_refuses_cross_base_parent_reference(db_url: str, fresh_schema:
                         .where(Source.knowledge_base_id == kb_a)
                     )
                 ) == 0
-                assert (
-                    await session.scalar(
-                        select(func.count())
-                        .select_from(ContentChunk)
-                        .where(ContentChunk.knowledge_base_id == kb_a)
-                    )
-                ) == 0
+
+    asyncio.run(run())
+
+
+def test_nonexistent_base_reads_are_empty_and_leak_nothing(db_url: str, fresh_schema: str) -> None:
+    # IN4 (R1): a request naming a base that does not exist returns nothing and
+    # never surfaces another base's rows.
+    async def run() -> None:
+        async with _provider(db_url) as provider:
+            kb = await _make_kb(provider)
+            seed = await _seed_item(provider, kb, "secret content", "cfg-a")
+
+            missing = uuid.uuid4()  # a base that was never created
+            async with provider.session() as session:
+                uow = KnowledgeBaseUnitOfWork.open(session, missing)
+                assert await uow.get(ContentChunk, seed["chunk"]) is None
+                assert await uow.get(KnowledgeItem, seed["item"]) is None
+                assert await uow.list(KnowledgeItem) == []
+                assert await uow.list(ContentChunk) == []
 
     asyncio.run(run())

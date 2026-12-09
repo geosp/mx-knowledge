@@ -18,10 +18,38 @@ from conftest import _make_kb, _provider
 from mx_knowledge.ingestion.artifact_registration import register_artifact
 from mx_knowledge.persistence.models import Artifact
 from mx_knowledge.persistence.repository import KnowledgeBaseUnitOfWork
-from mx_knowledge.storage.blobstore import BlobRef
+from mx_knowledge.storage.blobstore import BlobRef, UnavailableError
 from mx_knowledge.storage.memory import InMemoryBlobStore
 
 pytestmark = pytest.mark.integration
+
+
+def test_put_failure_leaves_no_orphan_artifact_row(db_url: str, fresh_schema: str) -> None:
+    # IN5 (R5): the put runs before any DB write, so a store failure leaves no
+    # artifact row at all — only the convergent path ever inserts one.
+    class _FailingStore(InMemoryBlobStore):
+        async def put(self, data: bytes) -> BlobRef:
+            raise UnavailableError("store unreachable")
+
+    async def run() -> None:
+        async with _provider(db_url) as provider:
+            kb = await _make_kb(provider)
+            async with provider.session() as session:
+                uow = KnowledgeBaseUnitOfWork.open(session, kb)
+                with pytest.raises(UnavailableError):
+                    await register_artifact(
+                        uow, _FailingStore(), data=b"never stored", content_type="text/plain"
+                    )
+
+            async with provider.session() as session:
+                count = await session.scalar(
+                    select(func.count())
+                    .select_from(Artifact)
+                    .where(Artifact.knowledge_base_id == kb)
+                )
+                assert count == 0
+
+    asyncio.run(run())
 
 
 def test_registration_converges_after_interrupt(db_url: str, fresh_schema: str) -> None:
