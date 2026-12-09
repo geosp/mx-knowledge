@@ -31,9 +31,10 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from mx_knowledge.persistence.base import Base, TimestampMixin, UUIDPkMixin
 
-# A text-search configuration is a plain name (e.g. "english"); it is chosen per
-# knowledge base and copied onto each chunk row at write time (d1).
+# The artifact lifecycle states, the single source of truth for the status CHECK
+# constraint below (IN8).
 ARTIFACT_STATUSES = ("pending", "present")
+_STATUS_CHECK = "status IN (" + ",".join(f"'{s}'" for s in ARTIFACT_STATUSES) + ")"
 
 
 class KnowledgeBase(UUIDPkMixin, TimestampMixin, Base):
@@ -63,7 +64,7 @@ class Artifact(KnowledgeBaseScopedMixin, UUIDPkMixin, TimestampMixin, Base):
         # may only reference an artifact in the same base.
         UniqueConstraint("knowledge_base_id", "id"),
         CheckConstraint(
-            "status IN ('pending','present')",
+            _STATUS_CHECK,
             name="artifact_status",
         ),
     )
@@ -184,6 +185,9 @@ class ContentChunk(KnowledgeBaseScopedMixin, UUIDPkMixin, TimestampMixin, Base):
     # Populated on insert (trigger/writer), with the per-row regconfig stored;
     # NOT a generated column because to_tsvector is STABLE (d1, D6, R9).
     search_vector: Mapped[str | None] = mapped_column(TSVECTOR)
+    # A text-search configuration is a plain name (e.g. "english"); it is chosen
+    # per knowledge base and copied onto each chunk row at write time (d1). The
+    # trigger reads this column (coalescing to 'english') to build the vector.
     regconfig: Mapped[str | None] = mapped_column(Text)
 
     # Optional native-unit span (page/timestamp/byte); never fabricated (R3).

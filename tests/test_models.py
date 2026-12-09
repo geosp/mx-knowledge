@@ -7,7 +7,7 @@ so they run in the ordinary offline unit suite (R13). The migration and the
 
 from __future__ import annotations
 
-from sqlalchemy.schema import UniqueConstraint
+from sqlalchemy.schema import CheckConstraint, UniqueConstraint
 
 from mx_knowledge.persistence import models
 from mx_knowledge.persistence.base import Base
@@ -66,7 +66,21 @@ def test_search_vector_is_a_plain_nullable_column() -> None:
     col = Base.metadata.tables["content_chunk"].c["search_vector"]
     assert col.nullable
     assert getattr(col, "computed", None) is None
-    assert models.ARTIFACT_STATUSES == ("pending", "present")
+
+
+def test_artifact_status_constraint_tracks_the_constant() -> None:
+    # IN8: the status CHECK constraint is derived from ARTIFACT_STATUSES, so the
+    # constraint and the constant cannot drift. This guard fails if the constraint
+    # is replaced by a literal that no longer enumerates the statuses.
+    checks = [
+        c
+        for c in Base.metadata.tables["artifact"].constraints
+        if isinstance(c, CheckConstraint) and c.name.endswith("artifact_status")
+    ]
+    assert len(checks) == 1
+    constraint_sql = str(checks[0].sqltext)
+    for status in models.ARTIFACT_STATUSES:
+        assert f"'{status}'" in constraint_sql
 
 
 def test_inspectable_metadata_has_expected_constraint_names() -> None:
