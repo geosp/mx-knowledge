@@ -67,3 +67,16 @@ def test_accepted_content_types_accepts_both_documented_env_forms(
         monkeypatch.setenv("INGESTION_ACCEPTED_CONTENT_TYPES", reserved)
         with pytest.raises(ValidationError):
             IngestionSettings()
+
+
+def test_accepted_content_types_rejects_an_empty_list(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # An empty accepted list is valid-but-useless: it silently refuses every
+    # submission. The sibling int bounds refuse non-positive values; the list must
+    # likewise refuse empty (both the CSV and JSON forms), so a mis-set config fails
+    # at startup instead of disabling ingestion.
+    for empty in ("", "[]"):
+        monkeypatch.setenv("INGESTION_ACCEPTED_CONTENT_TYPES", empty)
+        with pytest.raises(ValidationError):
+            IngestionSettings()

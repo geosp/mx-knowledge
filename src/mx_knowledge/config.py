@@ -86,7 +86,7 @@ class IngestionSettings(BaseSettings):
     max_chunk_count: int = 20_000
     max_chunk_chars: int = 4000
     accepted_content_types: Annotated[list[str], NoDecode] = Field(
-        default_factory=lambda: ["text/plain", "text/markdown"]
+        default_factory=lambda: ["text/plain", "text/markdown"], min_length=1
     )
 
     @field_validator("accepted_content_types", mode="before")
