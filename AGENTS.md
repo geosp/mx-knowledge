@@ -6,7 +6,7 @@ Shared instructions for every coding agent working in this repository. Claude Co
 
 Self-hosted, modality-independent knowledge engine that acquires, normalizes, understands, classifies, persists and exposes knowledge through a comprehensive REST API, composing existing specialized services.
 
-**Status:** repository setup is done; the first implementation plan is next. Update this line whenever a plan closes.
+**Status:** the first plan (store and find imported knowledge: text/Markdown ingestion, persistence and lexical search over REST) is closed; the integration plan for the four MCP providers (#9) is next. Update this line whenever a plan closes.
 
 ## Read this first
 
@@ -29,7 +29,7 @@ Do not load all of `docs/` by default. No project data is excluded from Git yet.
 - Design and implementation reviews are done by **fresh-context subagents** that receive only pinned inputs. Any session may coordinate them and must save their reports verbatim; see [docs/reviews/README.md](docs/reviews/README.md).
 - Hard constraints:
   - Technology baseline: Python 3.11+, uv, Pydantic Settings, FastAPI, Temporal OSS, PostgreSQL + pgvector, SQLAlchemy + Alembic, PostgreSQL full-text search, pluggable S3-compatible artifact storage, OpenAI-compatible inference and pluggable embeddings, Docker Compose for local dev, pytest, Ruff and static type checking.
-  - Must compose existing services (ScanScribe MCP, Pandoc MCP, MixSearch MCP, MxWhisper API) through thin integration adapters; do not reimplement OCR, transcription, document conversion, or web search.
+  - Must compose existing services (ScanScribe MCP, Pandoc MCP, MixSearch MCP, mx-transcription MCP) through thin integration adapters; do not reimplement OCR, transcription, document conversion, or web search.
   - Do not reimplement any existing MCP server; do not build an mx-knowledge MCP server in the initial scope.
   - Do not integrate with or depend on PraxisMesh; use it only as an architectural reference.
   - Initial scope excludes web UI, full authentication/authorization, enterprise RBAC, and Kubernetes deployment automation; deploy only in trusted or private-network environments until auth exists.
