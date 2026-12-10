@@ -119,7 +119,7 @@ Study its:
 - Testing approaches.
 - Operational failure handling.
 
-Use MxWhisper's existing public API for transcription.
+MxWhisper is a design reference only. Audio and video transcription is provided by mx-transcription MCP (§4.7); do not call MxWhisper's API for transcription.
 
 Identify reusable modality-independent algorithms and architectural patterns.
 
@@ -248,6 +248,27 @@ Do not introduce any dependency on PraxisMesh.
 
 Reuse relevant architectural ideas where justified.
 
+### 4.7 mx-transcription MCP
+
+https://github.com/geosp/mx-transcription-mcp
+
+mx-transcription MCP is the existing audio and video transcription service. It is a stateless MCP layer over the self-hosted mx-transcription backend.
+
+Study its:
+
+- MCP tool contracts and dynamic tool discovery.
+- Capability discovery: engines, languages, options and upload limits.
+- Idempotent submission and resubmission after failure.
+- Upload links and upload spooling over Streamable HTTP.
+- Asynchronous job lifecycle, progress and cancellation.
+- Bounded transcript reading with cursors and segment timestamps.
+- Transcript and subtitle artifacts.
+- Token scopes and shared visibility of transcriptions.
+
+Consume the existing mx-transcription MCP server through its public MCP interface.
+
+Do not implement another transcription engine, and do not call the mx-transcription backend directly.
+
 ## 5. Mandatory Composition of Existing Services
 
 Mx-knowledge must consume existing independently deployed services through their public interfaces.
@@ -259,7 +280,7 @@ Mx-knowledge must consume existing independently deployed services through their
 | Digital document conversion | Pandoc MCP |
 | External web search | MixSearch MCP |
 | Web content extraction | MixSearch MCP |
-| Audio and video transcription | MxWhisper API |
+| Audio and video transcription | mx-transcription MCP |
 | Generative inference | OpenAI-compatible endpoints |
 | Embeddings | Configurable embedding providers |
 
@@ -396,13 +417,13 @@ flowchart TB
     Temporal --> Taxonomy
 
     subgraph Existing["Existing External Services"]
-        Whisper["MxWhisper API"]
+        Transcription["mx-transcription MCP"]
         OCR["ScanScribe MCP"]
         Pandoc["Pandoc MCP"]
         Web["MixSearch MCP"]
     end
 
-    Adapters --> Whisper
+    Adapters --> Transcription
     Adapters --> OCR
     Adapters --> Pandoc
     Adapters --> Web
@@ -1321,7 +1342,7 @@ Use externally configured endpoints for:
 - ScanScribe MCP.
 - Pandoc MCP.
 - MixSearch MCP.
-- MxWhisper.
+- mx-transcription MCP.
 - Generative inference.
 - Embedding generation.
 
@@ -1406,7 +1427,7 @@ mx-knowledge/
 │       ├── ingestion/
 │       │   ├── adapters/
 │       │   │   ├── base.py
-│       │   │   ├── mxwhisper.py
+│       │   │   ├── mx_transcription.py
 │       │   │   ├── scanscribe.py
 │       │   │   ├── pandoc.py
 │       │   │   └── mixsearch.py
@@ -1547,7 +1568,7 @@ Demonstrate that new information can cause the taxonomy to evolve while existing
 
 Implement and verify thin adapters for:
 
-- MxWhisper API.
+- mx-transcription MCP.
 - ScanScribe MCP.
 - Pandoc MCP.
 - MixSearch MCP.
@@ -1623,7 +1644,7 @@ The completed initial platform must demonstrate the following scenario entirely 
 1. Create a knowledge base.
 2. Import directly supplied text.
 3. Import a scanned book through ScanScribe MCP.
-4. Import an audio recording through MxWhisper.
+4. Import an audio recording through mx-transcription MCP.
 5. Import a digital document through Pandoc MCP.
 6. Import a selected web article through MixSearch MCP.
 7. Preserve original artifacts and source provenance.
