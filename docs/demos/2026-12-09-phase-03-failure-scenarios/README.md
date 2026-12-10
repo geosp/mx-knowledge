@@ -1,8 +1,10 @@
 # Phase 03 manual check · failure scenarios as executable checks (task 3.2)
 
-- **Result:** pass (all three scenarios; rerun green; exit 0).
+- **Result:** pass (all three scenarios; rerun green on three consecutive runs;
+  exit 0).
 - **Machine:** x86_64 GNU/Linux, no GPU.
-- **Versions:** code verified `460d18d` (+ this record); same stack as
+- **Versions:** code verified `4cd05d7` (+ this record, re-recorded after the
+  round-5 N6 hardening; originally `460d18d`); same stack as
   `2026-12-09-phase-03-api-http-e2e` (FastAPI 0.166.0, PostgreSQL 16.16,
   Temporal 1.29.1 pinned digest, SeaweedFS 4.53).
 - **Who ran it:** agent, delegated by the owner in the phase-close session.
@@ -28,12 +30,15 @@ no inference (R11/R13 spirit: plain HTTP against the local stack).
 - **KB isolation (R12):** two bases, one unique term each; searches returned
   zero cross-base chunks in both directions, and cross-base reads of A's item
   and job under B's header both `404` with `{"error":{"code","message"}}`. PASS.
-- **Cancellation (R8):** import then immediate cancel -> `200` reported
-  `cancelled`, the job settled `cancelled`, and the item list stayed at `0` -
-  no content published under a cancelled job. The check tolerates the honest
-  race (settling `ready` before the cancel lands) and fails on any
-  nonterminal/stranded state. PASS.
-- Re-ran the whole file: second `CHECKS OK`, exit 0.
+- **Cancellation (R8):** each attempt imports into a **fresh** knowledge base with
+  a body large enough that processing outlives the cancel, then cancels while
+  processing. The check now requires cancellation to actually LAND: the landing
+  attempt's job status read must report `cancelled` with `knowledge_item_id`
+  null and its isolated base empty. A genuine completion race (settles `ready`
+  first) is retried on the next fresh base; only if no attempt ever cancels does
+  the check exit non-zero, so a no-op cancellation cannot pass. All three reruns
+  landed on attempt 0 (`cancelled`, job item `null`, base items `0`). PASS.
+- Re-ran the whole file three times: three `CHECKS OK`, exit 0 each.
 - Script-authoring note: two harness bugs (helper returning a job-id string
   where the tuple was used; error body swallowed by the submit helper) caught
   and fixed before first green; the API behaviors themselves were green on the

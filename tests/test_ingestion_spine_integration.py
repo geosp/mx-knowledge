@@ -24,7 +24,15 @@ from temporalio.exceptions import ApplicationError
 from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import Replayer, Worker
 
-from conftest import _counts, _make_kb, _NoopClient, _provider, activity_defs, default_activities
+from conftest import (
+    _counts,
+    _job_count,
+    _make_kb,
+    _NoopClient,
+    _provider,
+    activity_defs,
+    default_activities,
+)
 from mx_knowledge.activities.ingestion import IngestionActivities
 from mx_knowledge.ingestion.contract import (
     ReservedProviderError,
@@ -1231,15 +1239,3 @@ def test_idempotency_key_length_is_validated(db_url: str, fresh_schema: str) -> 
                 )
 
     asyncio.run(run())
-
-
-async def _job_count(provider: SessionProvider, kb: uuid.UUID) -> int:
-    async with provider.session() as session:
-        return int(
-            await session.scalar(
-                select(func.count())
-                .select_from(IngestionJob)
-                .where(IngestionJob.knowledge_base_id == kb)
-            )
-            or 0
-        )

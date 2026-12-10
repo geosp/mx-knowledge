@@ -184,6 +184,19 @@ async def _seed_searchable_item(
     return {**seed, "job": job_id}
 
 
+async def _job_count(provider: SessionProvider, kb: uuid.UUID) -> int:
+    """IngestionJob rows for one base (shared by both integration suites, P03-R5-N8)."""
+    async with provider.session() as session:
+        return int(
+            await session.scalar(
+                select(func.count())
+                .select_from(IngestionJob)
+                .where(IngestionJob.knowledge_base_id == kb)
+            )
+            or 0
+        )
+
+
 async def _counts(provider: SessionProvider, kb: uuid.UUID) -> dict[str, int]:
     """Row counts per model for one base (shared by spine and API tests)."""
     async with provider.session() as session:

@@ -19,11 +19,11 @@ from typing import Any
 
 import httpx
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import select
 from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import Worker
 
-from conftest import _make_kb, _NoopClient, _provider, activity_defs, default_activities
+from conftest import _job_count, _make_kb, _NoopClient, _provider, activity_defs, default_activities
 from mx_knowledge.activities.ingestion import IngestionActivities
 from mx_knowledge.api.app import create_app
 from mx_knowledge.api.deps import get_items_service
@@ -130,18 +130,6 @@ async def _wait_state(
             return body
         await asyncio.sleep(0.05)
     raise AssertionError(f"job {job_id} never reached {wanted}")
-
-
-async def _job_count(provider: SessionProvider, kb: uuid.UUID) -> int:
-    async with provider.session() as session:
-        return int(
-            await session.scalar(
-                select(func.count())
-                .select_from(IngestionJob)
-                .where(IngestionJob.knowledge_base_id == kb)
-            )
-            or 0
-        )
 
 
 def _error_code(response: httpx.Response) -> str:
@@ -705,6 +693,9 @@ def test_unexpected_service_failure_returns_a_scrubbed_500(db_url: str, fresh_sc
                 assert set(response.json()) == {"error"}
                 assert set(response.json()["error"]) == {"code", "message"}
                 assert response.json()["error"]["code"] == "internal_error"
+                # Pin the exact scrubbed message too: an envelope echoing
+                # type(exc).__name__ or any other content must fail, not just a leak.
+                assert response.json()["error"]["message"] == "internal error"
                 leaked = json.dumps(response.json()).lower()
                 for secret in ("5432", "db-host", "postgres", "pool", "traceback", "mxk"):
                     assert secret not in leaked, f"500 leaked {secret!r}: {leaked}"

@@ -75,6 +75,7 @@ def _error(description: str) -> dict[str, Any]:
 ERROR_RESPONSES: dict[int | str, dict[str, Any]] = {
     400: _error("invalid request: missing/blank Idempotency-Key, malformed id, or bad header"),
     404: _error("no such resource in this knowledge base"),
+    405: _error("the path exists but not for this HTTP method"),
     409: _error("the Idempotency-Key was already used for different content"),
     413: _error("the request body exceeds the ingestion size limit"),
     415: _error("the content type is not an accepted input"),
@@ -122,7 +123,7 @@ def register_error_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(StarletteHTTPException)
     async def _http_error(_: Request, exc: StarletteHTTPException) -> JSONResponse:
-        code = {404: "not_found", 405: "method_not_found"}.get(exc.status_code, "http_error")
+        code = {404: "not_found", 405: "method_not_allowed"}.get(exc.status_code, "http_error")
         return error_response(exc.status_code, code, str(exc.detail))
 
     @app.exception_handler(Exception)

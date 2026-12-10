@@ -469,3 +469,26 @@ Verdict: **FAIL — one open Major**. No Blocker. Reports and their verdicts rem
 Non-mutating probes against the installed code confirmed: (1) generated ingestion `requestBody` is absent, response 200 is description-only, 202 references JobStateRead and 422 references HTTPValidationError; installed FastAPI source `openapi/utils.py:223–233,482–527` explains each result; (2) substituting `processing` from a no-op cancel followed by `ready`/one item makes `check_cancellation()` return `True`; (3) `docker compose --env-file docker/.env.example config --format json`, with explicit host ingestion overrides, includes none of those keys in either API or worker environments. Only selected non-secret configuration keys were printed. No live server/container state changed.
 
 The phase and plan are reopened to `in-progress`; phase `impl_review` is `changes-requested`, round 5, dated 2026-12-09. Task checkboxes are unchanged. **Stopped for the owner before any fixes**, as requested. No additional review round is started automatically.
+
+## 2026-12-09 · impl-review · phase 03 · round 5 · fixes applied
+
+Coordinator applied fixes for the round-5 findings (commit `4cd05d7`); full checks green (113 offline, 68 integration, mypy, Ruff check+format, `sync_agents --check`, `plan-tool check` 0/0) and both recorded demos rerun clean against the live Compose stack. Dispositions:
+
+| ID | Sev | Disposition | What changed / why |
+| --- | --- | --- | --- |
+| P03-R5-M1 | Major | fixed | New `ErrorEnvelope`/`ErrorDetail` wire models; `ERROR_RESPONSES` (the one error shape per status, incl. an explicit 422) declared on every operation so FastAPI's `HTTPValidationError` no longer ships; `INGESTION_BODY` `openapi_extra` declares the streamed `text/plain`/`text/markdown` request body; `create_app` marks `Idempotency-Key` required in the schema while the handler keeps its 400 for a blank key. `tests/test_api_openapi.py::test_ingestion_body_and_error_contract_are_generated` asserts request body, `200`/`202`→`JobStateRead`, `400/404/409/413/415/422/500/503`→`ErrorEnvelope`, key requiredness, and absence of `HTTPValidationError`. |
+| P03-R5-N1 | Nit | fixed | Version→item ownership is now enforced inside `KnowledgeItemService.list_chunks` (required `item_id`); the route maps only missing to 404. New service-scope `test_version_chunk_ownership_is_a_service_rule`. |
+| P03-R5-N2 | Nit | fixed | HTTP tests assert all three native fields and exact spans on chunk list, by-id (`== list projection`), and search; `test_wrong_item_version_is_not_found_over_http` covers a wrong-item/version 404 plus disjoint, exhausting nested chunk pages; per-endpoint pagination bounds added to `test_pagination_is_bounded_and_paged`. |
+| P03-R5-N4 | Nit | fixed | Covered by the native-field/span assertions above (chunk list/by-id/search). |
+| P03-R5-N5 | Nit | fixed | `test_unexpected_service_failure_returns_a_scrubbed_500` injects a raising service dependency and asserts the scrubbed `internal_error` 500 via a wrapper that keeps the middleware's post-response body (single loop, asyncpg-safe). |
+| P03-R5-N6 | Nit | fixed | `check_cancellation` now submits a large body, cancels while processing, and requires cancellation to actually LAND (`cancelled`, zero items), retrying across attempts so a genuine completion race retries but a persistent no-op regresses. Rerun: lands on attempt 0. |
+| P03-R5-N7 | Nit | fixed | Offline readiness uses an injected `_FailingProvider` (no socket); the real refused-socket probe is isolated behind `@pytest.mark.integration`. |
+| P03-R5-N8 | Nit | fixed | The worker now exposes `activity_defs` as the single registry source; `conftest`, the API suite and the spine suite share it; `tests/test_worker_registry.py` asserts the shared identity and the three-activity set. (`_job_count` duplication stays accepted, per prior rounds.) |
+| P03-R5-N9 (scope) | Nit | fixed | Nested chunk pagination exercised over HTTP (above). |
+| P03-R5-N10 | Nit | fixed | `test_every_non_ready_job_state_is_not_searchable` parameterizes `queued`/`processing`/`failed`/`cancelled`. |
+| P03-R5-N1 | (contract, KB context) | documented | `knowledge_bases.py` module docstring records that base management and `/health`//`/ready` are intentionally global (R1's mandatory context governs owned objects). No behavior change. |
+| P03-R5-N11 | Nit | fixed | `test_streamed_frames_are_counted_cumulatively` streams two 40-byte frames against a 64-byte cap (two ASGI body messages) and asserts 413 with nothing staged. |
+| P03-R5-N9 (demo HTTP duplication) | Nit | accepted | Demos are deliberately self-contained stdlib records of a live run; extracting a shared helper would couple two independent documented artifacts. Drift risk only; matches the earlier accepted self-contained-demo decision. |
+| P03-R5-N10 (chunk allocation) / I3, I1–I5 | Nit | inherited / accepted | Predate this diff (chunking memory bound, retry-put wording, TRY_CANCEL wording, latest-ready-owner, cap error text). Kept as inherited contract limits; the already-open P02-N1/F-14 and P02-N16 carry the wording Nits. |
+
+Phase `impl_review` remains `changes-requested` pending a fresh confirming round (the round-5 Major was a fresh-lens catch, so the confirming round re-runs Contract, Failure/retry and Scope/composition).

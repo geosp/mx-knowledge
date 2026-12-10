@@ -115,8 +115,7 @@ def ensure_accepted_media_type(content_type: str, accepted: list[str]) -> str:
         raise ApiError(
             415,
             "unsupported_media_type",
-            f"content type '{content_type or 'unknown'}' is not an accepted input "
-            f"(accepted: {', '.join(accepted)})",
+            f"the request content type is not an accepted input (accepted: {', '.join(accepted)})",
         )
     return content_type
 

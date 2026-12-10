@@ -163,14 +163,17 @@ def check_cancellation() -> bool:
     # N6: a cancellation demo that merely reports a state and accepts a later
     # completion would PASS even if cancel were a pure no-op (the job still reaches
     # ready). Require cancellation to actually LAND: submit a body big enough that
-    # processing outlives the cancel request, cancel while processing, and demand a
-    # ``cancelled`` settle with nothing published. A genuine completion race is a
-    # reason to RETRY, not to pass; if no attempt ever cancels, that is a regression.
-    kb = new_base("cancel")
+    # processing outlives the cancel request, cancel while processing, and prove the
+    # landing job committed no knowledge. A genuine completion race is a reason to
+    # RETRY, not to pass; if no attempt ever cancels, that is a regression.
+    # Each attempt gets a FRESH base so a race-winning attempt's published item can
+    # never poison the assertion made on a later, genuinely-cancelled attempt (the
+    # base-wide count is only meaningful on an isolated base).
     payload = ("cancellation probe line " * 20000).encode()  # a big body to widen the window
-    attempts = 8
+    attempts = 10
     for attempt in range(attempts):
-        status, job_id = submit(kb, f"cancel-key-{attempt}", payload)
+        kb = new_base("cancel")
+        status, job_id = submit(kb, "cancel-key", payload)
         if status not in {200, 202} or not job_id:
             print(f"    submission failed: {status}")
             return False
@@ -181,22 +184,34 @@ def check_cancellation() -> bool:
         final = wait_settled(kb, job_id)
         print(f"    attempt {attempt}: cancel {cancel_status} reported={reported} final={final}")
         if final == "cancelled":
+            # Race-independent invariant: THIS job's status read must show it settled
+            # cancelled having committed no item, and its (isolated) base is empty.
+            _, job_read = call("GET", f"/v1/ingestions/{job_id}", kb=kb)
+            _, items = call("GET", "/v1/knowledge-items", kb=kb)
             ok = (
                 cancel_status == 200
                 and reported == "cancelled"  # the API reports the state it committed
                 and set(cancel_body) == {"id", "state"}
+                and job_read.get("state") == "cancelled"
+                and job_read.get("knowledge_item_id") is None  # R8: no item published by it
+                and items.get("total", 1) == 0  # its base stayed empty
             )
-            # R8: cancelled before content committed -> nothing searchable was published.
-            status, items = call("GET", "/v1/knowledge-items", kb=kb)
-            ok &= items.get("total", 1) == 0
-            print(f"    cancellation landed: cancelled, {items.get('total')} item(s) published")
+            print(
+                "    cancellation landed: cancelled, "
+                f"job item={job_read.get('knowledge_item_id')}, base items={items.get('total')}"
+            )
             return bool(ok)
         if final == "failed":
-            print(f"    FAIL: attempt {attempt} settled failed (expected cancel or completion race)")
+            print(
+                f"    FAIL: attempt {attempt} settled failed (expected cancel or completion race)"
+            )
             return False
         # final == ready: the run completed before the cancel landed - a legitimate
-        # race for THIS attempt; retry so a working cancellation can still be proven.
-    print(f"    FAIL: no cancellation landed across {attempts} attempts (cancellation is not taking effect)")
+        # race for THIS attempt; retry with a fresh base until a working cancel is proven.
+    print(
+        f"    FAIL: cancellation never landed across {attempts} attempts "
+        "(cancellation is not taking effect)"
+    )
     return False
 
 

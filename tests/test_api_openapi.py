@@ -193,6 +193,6 @@ def test_unknown_route_and_method_use_the_one_error_shape() -> None:
             assert missing.json()["error"]["code"] == "not_found"
             bad_method = await client.delete("/health")
             assert bad_method.status_code == 405
-            assert bad_method.json()["error"]["code"] == "method_not_found"
+            assert bad_method.json()["error"]["code"] == "method_not_allowed"
 
     asyncio.run(run())
