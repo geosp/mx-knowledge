@@ -1,8 +1,8 @@
 ---
 title: Store and find imported knowledge
-status: in-progress
+status: implemented
 created: 2026-12-08
-updated: 2026-12-09
+updated: 2026-12-10
 design_review: { status: passed, rounds: 4, last: 2026-12-08 }
 approved: 2026-12-08
 adr_review: null

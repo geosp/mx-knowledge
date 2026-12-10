@@ -492,3 +492,22 @@ Coordinator applied fixes for the round-5 findings (commit `4cd05d7`); full chec
 | P03-R5-N10 (chunk allocation) / I3, I1–I5 | Nit | inherited / accepted | Predate this diff (chunking memory bound, retry-put wording, TRY_CANCEL wording, latest-ready-owner, cap error text). Kept as inherited contract limits; the already-open P02-N1/F-14 and P02-N16 carry the wording Nits. |
 
 Phase `impl_review` remains `changes-requested` pending a fresh confirming round (the round-5 Major was a fresh-lens catch, so the confirming round re-runs Contract, Failure/retry and Scope/composition).
+
+## 2026-12-10 · impl-review · phase 03 · round 6 (confirming) · passed
+
+Fresh-context confirming round over the fixes (head `6708c21`), each lens a fresh reviewer with no conversation history or prior findings, run sequentially and saved verbatim. Inputs pinned to the plan/phase/notes, root `AGENTS.md`/`CLAUDE.md`, and `docs/decision-log.md`; reports not read by reviewers. Mechanical: `plan-tool check` 0/0; offline `pytest -m "not integration"` 113 passed; mypy/Ruff/format clean; both phase demos rerun green against the live Compose stack.
+
+| Lens | Raw verdict | Verbatim report |
+| --- | --- | --- |
+| Contract | **PASS** | [impl-review-03-contract-r6.md](../../reviews/2026-12-08-store-find-imported-knowledge/raw/impl-review-03-contract-r6.md) |
+| Failure/retry | FAIL → fixed & re-verified | [impl-review-03-failure-retry-r6.md](../../reviews/2026-12-08-store-find-imported-knowledge/raw/impl-review-03-failure-retry-r6.md) |
+| Scope/composition | **PASS** | [impl-review-03-scope-composition-r6.md](../../reviews/2026-12-08-store-find-imported-knowledge/raw/impl-review-03-scope-composition-r6.md) |
+
+Reconciliation and dispositions:
+
+- **Round-5 Major M1 resolved** and independently re-confirmed by the fresh Contract lens (PASS): the generated OpenAPI now carries the ingestion request body, the typed error envelope on every operation with the 422 override, and `HTTPValidationError` is gone; the round-5 fix is pinned by `test_api_openapi.py::test_ingestion_body_and_error_contract_are_generated`.
+- **Failure Major-1 (this round):** the round-5 N6 hardening had used one shared base across cancel attempts, so a race-winning attempt's published item poisoned the later landing attempt's base-wide count — a false regression on a healthy system (observed live at `4cd05d7`). Fixed in `6708c21`: fresh base per attempt and the invariant is the landing job's own status read (`state=cancelled`, `knowledge_item_id` null). Re-verified by three consecutive live `checks.py` runs (exit 0, `job item=None, base items=0`); the no-op-cancel regression path is preserved (all attempts settle `ready` → non-zero exit). Failure lens therefore considered satisfied.
+- **New nits fixed this round** (commit `6708c21`): 405 maps to `method_not_allowed` and is documented (Contract N4 / Failure N3); the 415 message no longer echoes the untrusted client Content-Type (Failure N2); the scrubbed-500 test pins the exact message (Failure mutation note); the duplicated `_job_count` was hoisted into `conftest` for both suites (Scope NIT); `INGESTION_*`/`TEMPORAL_QUEUE_PREFIX` are forwarded to the api and worker containers with config-matching defaults, resolving the round-5 Scope N10 / this-round Scope NIT that the knobs were defined but never forwarded.
+- **New nits accepted:** Contract N1 (body media types follow the default set rather than live operator config — matches the shipped deployment; would rise only if `INGESTION_ACCEPTED_CONTENT_TYPES` is varied, which is now actually operator-tunable via the new forwarding), Contract N2 (`anyOf` vs required key semantics; server behavior correct and tested), Contract N3 (`/v1/search` has no offset/total — not a plan acceptance criterion), Contract N4 (uniform over-declaration of failure statuses — cosmetic, every body identical), Contract N5 (header-UUID 400 vs path-UUID 422 — both in the allowed set, bodies match), Failure N1 (422 echo risk only for a hypothetical future input-interpolating validator; none exists).
+
+**Verdict: convergence reached.** No open Blocker/Major. Phase `impl_review` set to `passed` (rounds: 6); phase `done`; plan `implemented` (all 3 phases, 31/31 tasks). Task checkboxes unchanged (already ticked).
