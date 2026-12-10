@@ -6,7 +6,7 @@ Shared instructions for every coding agent working in this repository. Claude Co
 
 Self-hosted, modality-independent knowledge engine that acquires, normalizes, understands, classifies, persists and exposes knowledge through a comprehensive REST API, composing existing specialized services.
 
-**Status:** repository setup is done; the first implementation plan is next. Update this line whenever a plan closes.
+**Status:** the first plan (store and find imported knowledge: text/Markdown ingestion, persistence and lexical search over REST) is closed; the integration plan for the four MCP providers (#9) is next. Update this line whenever a plan closes.
 
 ## Read this first
 

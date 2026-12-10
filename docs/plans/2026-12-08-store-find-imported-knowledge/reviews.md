@@ -511,3 +511,18 @@ Reconciliation and dispositions:
 - **New nits accepted:** Contract N1 (body media types follow the default set rather than live operator config — matches the shipped deployment; would rise only if `INGESTION_ACCEPTED_CONTENT_TYPES` is varied, which is now actually operator-tunable via the new forwarding), Contract N2 (`anyOf` vs required key semantics; server behavior correct and tested), Contract N3 (`/v1/search` has no offset/total — not a plan acceptance criterion), Contract N4 (uniform over-declaration of failure statuses — cosmetic, every body identical), Contract N5 (header-UUID 400 vs path-UUID 422 — both in the allowed set, bodies match), Failure N1 (422 echo risk only for a hypothetical future input-interpolating validator; none exists).
 
 **Verdict: convergence reached.** No open Blocker/Major. Phase `impl_review` set to `passed` (rounds: 6); phase `done`; plan `implemented` (all 3 phases, 31/31 tasks). Task checkboxes unchanged (already ticked).
+
+## 2026-12-10 · ADR review
+
+ADRs in force reviewed: none (no ADRs existed).
+
+ADRs created, each confirmed by the owner:
+
+- [ADR-0001](../../adrs/0001-postgres-and-content-addressed-object-store.md): PostgreSQL system of record and a content-addressed object store (D1, D2).
+- [ADR-0002](../../adrs/0002-durable-ingestion-spine.md): durable ingestion on Temporal with ids-only payloads and compare-and-set job state (D3, D9, and the Phase 02 decision-log rules).
+- [ADR-0003](../../adrs/0003-evidence-separate-from-derived-content.md): original evidence is kept separate from derived content (D6).
+- [ADR-0004](../../adrs/0004-mcp-provider-adapters.md): providers are consumed as MCP servers through thin, rule-selected adapters (D4, D5); it records the owner's 2026-12-10 switch of the transcription provider from the MxWhisper API to mx-transcription MCP.
+
+Not promoted: D7 (thin API over application services) is already an `AGENTS.md` hard constraint; D8 (testing spine) and D10 (lexical search before a fusion seam) are tactical and will be revisited by later plans.
+
+Plan closed.
