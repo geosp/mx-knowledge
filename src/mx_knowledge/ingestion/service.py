@@ -115,7 +115,7 @@ class IngestionService:
     ) -> StartOutcome:
         kb = uuid.UUID(knowledge_base_id)
         wid = workflow_id(kb, idempotency_key)
-        if not idempotency_key or len(wid) > 1000:
+        if not idempotency_key or not idempotency_key.strip() or len(wid) > 1000:
             raise InvalidIdempotencyKeyError(
                 "idempotency key must be non-empty and its namespaced workflow id "
                 "must fit Temporal's 1000-character limit"
@@ -290,7 +290,12 @@ class IngestionService:
         except WorkflowAlreadyStartedError:
             return False  # benign: an in-flight run already owns this idempotency key
         except Exception as exc:
-            await self._mark_start_failed(kb, job_id, str(exc))
+            # Persist a content-free reason, never str(exc): the store/driver error text
+            # embeds infra coordinates (e.g. the object-store endpoint), and the job's
+            # `error` is echoed back by the status read - the same D3/R7 scrub the API
+            # error handlers apply. The full exception still raises as StartFailedError
+            # (server-side/logs), and finalize_failure persists only a static reason.
+            await self._mark_start_failed(kb, job_id, "workflow start failed")
             raise StartFailedError(job_id, f"workflow start failed: {exc}") from exc
 
     async def _mark_start_failed(self, kb: uuid.UUID, job_id: uuid.UUID, reason: str) -> None:

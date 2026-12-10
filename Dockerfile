@@ -20,6 +20,6 @@ ENV PATH="/app/.venv/bin:$PATH" PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 # Smoke check: the copied venv must be self-sufficient - it imports the worker entry
 # and its command line, and the API factory (instantiating mx_knowledge.api.main needs
 # service credentials, so the factory module is what must import cleanly here).
-RUN python -c "import mx_knowledge.workers.ingestion_worker as w; w.ingest_queue('x'); import mx_knowledge.api.app as api; callable(api.create_app); import sys; sys.exit(0)"
+RUN python -c "import mx_knowledge.workers.ingestion_worker as w; w.ingest_queue('x'); import mx_knowledge.api.app as api; assert callable(api.create_app); import sys; sys.exit(0)"
 # Default command is the ingestion worker; the API service overrides it with uvicorn.
 CMD ["python", "-m", "mx_knowledge.workers.ingestion_worker"]

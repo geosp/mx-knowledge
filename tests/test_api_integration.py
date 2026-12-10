@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import uuid
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
@@ -22,7 +23,7 @@ from sqlalchemy import func, select
 from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import Worker
 
-from conftest import _make_kb, _provider
+from conftest import _make_kb, _NoopClient, _provider
 from mx_knowledge.activities.ingestion import IngestionActivities
 from mx_knowledge.api.app import create_app
 from mx_knowledge.config import (
@@ -502,6 +503,60 @@ def test_cancellation_over_http_settles_cancelled(db_url: str, fresh_schema: str
 
             after = await ctx.client.get(f"/v1/ingestions/{job['id']}", headers=_kb_header(kb))
             assert after.json()["state"] == "cancelled"
+
+    asyncio.run(run())
+
+
+def test_failed_start_error_text_is_scrubbed_in_the_status_read(
+    db_url: str, fresh_schema: str
+) -> None:
+    # D3/R7 scrub rule: a start/put failure surfaces as the scrubbed `start_failed`
+    # 500, and the job's persisted `error` must NOT echo the driver text back through
+    # GET /v1/ingestions/{id}. botocore's connection error embeds the object-store
+    # endpoint, so storing str(exc) would leak infra coordinates to any caller.
+    class _EndpointLeakingStore(InMemoryBlobStore):
+        async def put(self, data: bytes) -> object:  # type: ignore[override]
+            raise RuntimeError("Unable to connect to endpoint http://s3:8333/mx-knowledge")
+
+    async def run() -> None:
+        async with _provider(db_url) as provider:
+            kb = await _make_kb(provider)
+            settings = Settings(
+                database=DatabaseSettings(),
+                object_store=ObjectStoreSettings(),
+                temporal=TemporalSettings(),
+                ingestion=IngestionSettings(),
+            )
+            app = create_app(
+                settings=settings,
+                db=provider,
+                store=_EndpointLeakingStore(),
+                temporal_client=_NoopClient(),  # never reached: put fails first
+            )
+            transport = httpx.ASGITransport(app=app)  # type: ignore[arg-type]
+            async with httpx.AsyncClient(transport=transport, base_url="http://api") as client:
+                response = await _post_ingestion(client, kb, key="leak", data=b"hello text")
+                assert response.status_code == 500, response.text
+                assert _error_code(response) == "start_failed"
+                # The POST body itself is static; capture the job id from the DB row.
+                async with provider.session() as session:
+                    row = (
+                        (
+                            await session.execute(
+                                select(IngestionJob).where(IngestionJob.knowledge_base_id == kb)
+                            )
+                        )
+                        .scalars()
+                        .first()
+                    )
+                    assert row is not None and row.state == "failed"
+                status = await client.get(f"/v1/ingestions/{row.id}", headers=_kb_header(kb))
+                assert status.status_code == 200
+                body = status.json()
+                assert body["state"] == "failed"
+                leaked = json.dumps(body).lower()
+                for secret in ("8333", "s3:", "endpoint", "mx-knowledge", "traceback"):
+                    assert secret not in leaked, f"status read leaked {secret!r}: {body}"
 
     asyncio.run(run())
 

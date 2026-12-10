@@ -38,7 +38,10 @@ IdempotencyKey = Annotated[str | None, Header(alias="Idempotency-Key")]
     "",
     response_model=JobStateRead,
     status_code=202,
-    responses={200: {"description": "duplicate submission: the existing job is returned (R6)"}},
+    responses={
+        200: {"description": "duplicate submission: the existing job is returned (R6)"},
+        400: {"description": "missing or blank Idempotency-Key header (R10 one error shape)"},
+    },
 )
 async def create_ingestion(
     request: Request,

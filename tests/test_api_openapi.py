@@ -102,6 +102,11 @@ def test_openapi_documents_every_endpoint_with_typed_models() -> None:
         scoped = spec["paths"]["/v1/knowledge-items"]["get"]["parameters"]
         assert any(p["name"] == "X-Knowledge-Base" and p["required"] for p in scoped)
 
+        # The ingestion POST documents its missing-key 400 (the header is required for
+        # ingestion; enforcement is a domain 400, so the spec records the response).
+        post = spec["paths"]["/v1/ingestions"]["post"]
+        assert "400" in post["responses"], "missing-Idempotency-Key 400 must be documented"
+
     asyncio.run(run())
 
 

@@ -51,3 +51,19 @@ def test_accepted_content_types_are_text_only(monkeypatch: pytest.MonkeyPatch) -
         IngestionSettings()
     monkeypatch.setenv("INGESTION_ACCEPTED_CONTENT_TYPES", "text/plain,text/markdown")
     assert IngestionSettings().accepted_content_types == ["text/plain", "text/markdown"]
+
+
+def test_accepted_content_types_accepts_both_documented_env_forms(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The .env.example documents a JSON array (the IN7 fix corrected the comment to
+    # that form); the CSV form is what other list-free env settings use. Both must
+    # parse, and a reserved type must be refused in either form.
+    monkeypatch.setenv("INGESTION_ACCEPTED_CONTENT_TYPES", '["text/plain", "text/markdown"]')
+    assert IngestionSettings().accepted_content_types == ["text/plain", "text/markdown"]
+    monkeypatch.setenv("INGESTION_ACCEPTED_CONTENT_TYPES", "text/plain , text/markdown")
+    assert IngestionSettings().accepted_content_types == ["text/plain", "text/markdown"]
+    for reserved in ('["text/plain", "application/pdf"]', "text/plain,application/pdf"):
+        monkeypatch.setenv("INGESTION_ACCEPTED_CONTENT_TYPES", reserved)
+        with pytest.raises(ValidationError):
+            IngestionSettings()

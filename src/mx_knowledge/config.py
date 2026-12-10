@@ -8,6 +8,7 @@ with an empty credential.
 
 from __future__ import annotations
 
+import json
 from functools import lru_cache
 from typing import Annotated
 
@@ -90,12 +91,17 @@ class IngestionSettings(BaseSettings):
 
     @field_validator("accepted_content_types", mode="before")
     @classmethod
-    def _split_csv(cls, value: object) -> object:
-        # P03-N6: accept a comma-separated env string (INGESTION_ACCEPTED_CONTENT_TYPES)
-        # as well as a JSON list, so the field can be set the way other list-free env
-        # settings are configured. NoDecode stops pydantic-settings from forcing JSON.
+    def _parse_csv_or_json(cls, value: object) -> object:
+        # P03-N6: accept BOTH forms an operator may write into
+        # INGESTION_ACCEPTED_CONTENT_TYPES: a JSON array (what .env.example documents,
+        # the form IN7 corrected the comment to) and a comma-separated list (the form
+        # other list-free env settings use). NoDecode above stops pydantic-settings
+        # from forcing JSON, which would break the CSV form; we decode either here.
         if isinstance(value, str):
-            return [part.strip() for part in value.split(",") if part.strip()]
+            text = value.strip()
+            if text.startswith("["):
+                return json.loads(text)  # JSON array form
+            return [part.strip() for part in text.split(",") if part.strip()]  # CSV form
         return value
 
     @field_validator("max_request_body_bytes", "max_chunk_count", "max_chunk_chars")
