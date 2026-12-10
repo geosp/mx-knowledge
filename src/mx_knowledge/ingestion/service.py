@@ -115,7 +115,7 @@ class IngestionService:
     ) -> StartOutcome:
         kb = uuid.UUID(knowledge_base_id)
         wid = workflow_id(kb, idempotency_key)
-        if not idempotency_key or len(wid) > 1000:
+        if not idempotency_key or not idempotency_key.strip() or len(wid) > 1000:
             raise InvalidIdempotencyKeyError(
                 "idempotency key must be non-empty and its namespaced workflow id "
                 "must fit Temporal's 1000-character limit"
@@ -146,6 +146,27 @@ class IngestionService:
             launched = await self._start(kb, job.id, idempotency_key, data)
             return StartOutcome(job_id=job.id, state=job.state, started=launched)
         return StartOutcome(job_id=job.id, state=job.state, started=False)
+
+    async def get_job(self, *, knowledge_base_id: str, job_id: str) -> IngestionJob | None:
+        """One scoped job row by id, or ``None`` if absent from this base (R1, task 1.1)."""
+        kb = uuid.UUID(knowledge_base_id)
+        async with self._db.session() as session:
+            uow = KnowledgeBaseUnitOfWork.open(session, kb)
+            return await uow.get(IngestionJob, uuid.UUID(job_id))
+
+    async def cancel_job_by_id(self, *, knowledge_base_id: str, job_id: str) -> str | None:
+        """Cancel a job addressed by its stable id (the API's resource id), or ``None``.
+
+        The durable cancellation is keyed on the job's idempotency key (that is the
+        workflow id's namespace), so the row is looked up first inside the scope;
+        cancellation then runs through :meth:`cancel_job`, the one CAS path (R8).
+        """
+        job = await self.get_job(knowledge_base_id=knowledge_base_id, job_id=job_id)
+        if job is None:
+            return None
+        return await self.cancel_job(
+            knowledge_base_id=knowledge_base_id, idempotency_key=job.idempotency_key
+        )
 
     async def cancel_job(self, *, knowledge_base_id: str, idempotency_key: str) -> str:
         """Cancel a queued/processing/failed ingestion and record it observably (R8).
@@ -269,7 +290,12 @@ class IngestionService:
         except WorkflowAlreadyStartedError:
             return False  # benign: an in-flight run already owns this idempotency key
         except Exception as exc:
-            await self._mark_start_failed(kb, job_id, str(exc))
+            # Persist a content-free reason, never str(exc): the store/driver error text
+            # embeds infra coordinates (e.g. the object-store endpoint), and the job's
+            # `error` is echoed back by the status read - the same D3/R7 scrub the API
+            # error handlers apply. The full exception still raises as StartFailedError
+            # (server-side/logs), and finalize_failure persists only a static reason.
+            await self._mark_start_failed(kb, job_id, "workflow start failed")
             raise StartFailedError(job_id, f"workflow start failed: {exc}") from exc
 
     async def _mark_start_failed(self, kb: uuid.UUID, job_id: uuid.UUID, reason: str) -> None:

@@ -54,6 +54,19 @@ def is_terminal(state: JobState) -> bool:
     return state in TERMINAL_STATES
 
 
+def is_ready(state: JobState | str | None) -> bool:
+    """The ONE readiness predicate (R15/D6).
+
+    Searchability is single-valued per version and keyed on its creating job
+    being ``ready``; the SQL predicate in the search service and the API's
+    ``searchable`` flag must both agree with this owner so a version can never
+    be reported browsable-searchable yet never returned by search (P03-N1/N3).
+    """
+    if state is None:
+        return False
+    return (state if isinstance(state, str) else state.value) == JobState.READY.value
+
+
 def can_transition(source: JobState, target: JobState) -> bool:
     return target in ALLOWED_TRANSITIONS[source]
 
@@ -71,6 +84,7 @@ __all__ = [
     "InvalidTransition",
     "JobState",
     "can_transition",
+    "is_ready",
     "is_terminal",
     "transition",
 ]

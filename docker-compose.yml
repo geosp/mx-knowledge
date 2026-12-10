@@ -1,8 +1,8 @@
 # mx-knowledge local dev stack. Bring it up with:
 #   docker compose --env-file docker/.env up -d
 # Copy docker/.env.example to docker/.env first (dev-only secrets). Host ports
-# bind to 127.0.0.1 only. This stack carries the infra plus the Phase 02 ingestion
-# worker (built from the Dockerfile); the API service is added in Phase 03.
+# bind to 127.0.0.1 only. This stack carries the infra, the Phase 02 ingestion
+# worker, and the Phase 03 API service (both built from the Dockerfile).
 #
 # Concerns are kept separate: the app DB (pgvector) holds mx-knowledge data, a
 # dedicated Postgres holds Temporal's own workflow state (D1/d1 — Temporal never
@@ -158,6 +158,59 @@ services:
       OBJECT_STORE_SECRET_KEY: ${OBJECT_STORE_SECRET_KEY:?set OBJECT_STORE_SECRET_KEY in docker/.env}
       TEMPORAL_HOST: temporal:7233
       TEMPORAL_NAMESPACE: ${TEMPORAL_NAMESPACE:-mx-knowledge}
+      # Forward the R16 input bounds so they are operator-tunable via docker/.env
+      # instead of pinned to in-image defaults; defaults match the code's Settings.
+      TEMPORAL_QUEUE_PREFIX: ${TEMPORAL_QUEUE_PREFIX:-mx}
+      INGESTION_MAX_REQUEST_BODY_BYTES: ${INGESTION_MAX_REQUEST_BODY_BYTES:-10485760}
+      INGESTION_MAX_CHUNK_COUNT: ${INGESTION_MAX_CHUNK_COUNT:-20000}
+      INGESTION_MAX_CHUNK_CHARS: ${INGESTION_MAX_CHUNK_CHARS:-4000}
+      INGESTION_ACCEPTED_CONTENT_TYPES: "${INGESTION_ACCEPTED_CONTENT_TYPES:-text/plain,text/markdown}"
+    restart: unless-stopped
+
+  api:
+    # Phase 03: the versioned REST API. Same app image as the worker, different
+    # command (uvicorn over mx_knowledge.api.main). As with the worker, apply
+    # migrations (alembic upgrade head) before first start; the dev stack keeps
+    # schema management out of band.
+    build: .
+    command: ["uvicorn", "mx_knowledge.api.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      s3:
+        condition: service_healthy
+      temporal:
+        condition: service_healthy
+      temporal-namespace:
+        condition: service_completed_successfully
+    environment:
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      DB_USER: ${DB_USER:-mx_knowledge}
+      DB_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in docker/.env}
+      DB_DATABASE: ${DB_DATABASE:-mx_knowledge}
+      OBJECT_STORE_ENDPOINT: http://s3:8333
+      OBJECT_STORE_REGION: ${OBJECT_STORE_REGION:-us-east-1}
+      OBJECT_STORE_BUCKET: ${OBJECT_STORE_BUCKET:-mx-knowledge}
+      OBJECT_STORE_ACCESS_KEY: ${OBJECT_STORE_ACCESS_KEY:?set OBJECT_STORE_ACCESS_KEY in docker/.env}
+      OBJECT_STORE_SECRET_KEY: ${OBJECT_STORE_SECRET_KEY:?set OBJECT_STORE_SECRET_KEY in docker/.env}
+      TEMPORAL_HOST: temporal:7233
+      TEMPORAL_NAMESPACE: ${TEMPORAL_NAMESPACE:-mx-knowledge}
+      # Same forwarded bounds as the worker (R16 413/415 are enforced API-side).
+      TEMPORAL_QUEUE_PREFIX: ${TEMPORAL_QUEUE_PREFIX:-mx}
+      INGESTION_MAX_REQUEST_BODY_BYTES: ${INGESTION_MAX_REQUEST_BODY_BYTES:-10485760}
+      INGESTION_MAX_CHUNK_COUNT: ${INGESTION_MAX_CHUNK_COUNT:-20000}
+      INGESTION_MAX_CHUNK_CHARS: ${INGESTION_MAX_CHUNK_CHARS:-4000}
+      INGESTION_ACCEPTED_CONTENT_TYPES: "${INGESTION_ACCEPTED_CONTENT_TYPES:-text/plain,text/markdown}"
+    ports:
+      - "127.0.0.1:${API_PORT:-8000}:8000"
+    healthcheck:
+      # python:3.12-slim carries no wget/curl; use the stdlib for the probe.
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/health', timeout=2)"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
     restart: unless-stopped
 
 volumes:

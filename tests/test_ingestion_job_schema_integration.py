@@ -59,7 +59,11 @@ def test_idempotency_key_unique_per_base_is_not_merely_indexed(
             await _add_job(provider, kb_a, "dup-key", expect_error=True)  # same base -> refused
 
             async with provider.session() as session:
-                total = await session.scalar(select(func.count()).select_from(IngestionJob))
+                total = await session.scalar(
+                    select(func.count())
+                    .select_from(IngestionJob)
+                    .where(IngestionJob.knowledge_base_id.in_([kb_a, kb_b]))
+                )
                 assert total == 2
 
     asyncio.run(run())

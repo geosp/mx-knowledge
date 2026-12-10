@@ -1,0 +1,49 @@
+# Phase 03 Implementation Review — Contract lens (REST/OpenAPI, R10, task 1.2/1.3, D7)
+
+**Verdict: PASS**
+
+Offline suite: `uv run pytest -q -m "not integration"` → **113 passed, 68 deselected** (integration tier not run, per instructions; cited below where it is the observing test). FastAPI 0.166.0 / Pydantic 2.14.4 / Starlette 1.10.0 installed; OpenAPI claims verified against `.venv/.../fastapi/openapi/utils.py:509-528` and the live `app.openapi()` of the stub app, not from memory.
+
+## Findings
+
+**N1 · Nit · src/mx_knowledge/api/errors.py:91-97 (`INGESTION_BODY`)** — the ingestion `requestBody` advertises the hardcoded `TEXT_MEDIA_TYPES` frozenset, but the server's live 415 rule reads operator config (`config.py:88-105` `INGESTION_ACCEPTED_CONTENT_TYPES`, a deliberately supported setting). Failure scenario: an operator sets the env to `text/markdown` only (a policy the config explicitly supports); the served `/openapi.json` still advertises `text/plain`, and a generated client's default (openapi-generator picks the first content key, `text/markdown`, but a caller choosing the advertised `text/plain`) gets a 415 the spec's body enumeration contradicts. Default deployment matches, so contract holds as shipped; this rises to Major if the knob is ever varied. Fix: build the body from `resolved.ingestion.accepted_content_types` in `create_app`. Test gap: `test_api_openapi.py` asserts only the default set (no config-variation case).
+
+**N2 · Nit · src/mx_knowledge/api/app.py:33-52 + routers/ingestions.py:34** — `Idempotency-Key` is patched `required: true` while its schema is `anyOf: [string, null]` (observed in the generated spec). A strict generator emits a *required* parameter typed `Optional[str]`, i.e., the spec simultaneously says "must send" and "may be null". Server-side behavior is correct (blank → 400, tested). Enforcing test `test_api_openapi.py:143-144` checks only the `required` flag, not the schema.
+
+**N3 · Nit · src/mx_knowledge/api/routers/search.py:17-34 / models.py:189-192** — `/v1/search` is the one collection with a bounded `limit` (1–100) but no `offset` and no `total`, while every list collection pages with offset+total. Hits past the top-100 are unreachable and a client cannot detect truncation. Plan text (R15, task 1.2) only demands bounded+stably-ordered search, so this is a collection-consistency gap, not a violated acceptance criterion. No gap that the plan required; the asymmetry is untested either way.
+
+**N4 · Nit · src/mx_knowledge/api/errors.py:75-84** — one blanket `ERROR_RESPONSES` dict is attached to every operation, over-declaring statuses a route cannot produce (413/415/409 on `GET /health`) and *under*-declaring 405, which the server really returns as the envelope (`errors.py:123-126`, `test_api_openapi.py:186-197`). A generated client can call e.g. `GET /v1/ingestions` (path exists via POST) and receive an envelope the spec never documents. Cosmetic/consistency only: every observed failure body is the same shape. Note the over-declaration is what makes `/health`'s documented 422 decorative and untested.
+
+**N5 · Nit · deps.py:58-61 vs FastAPI path validation** — malformed knowledge-base UUID in the *header* is 400 (`invalid_knowledge_base`), malformed UUID in a *path* param is 422 (`invalid_request`). Both codes are in the allowed set and the bodies match; only the code choice for "malformed UUID" differs by input location. No test pins one behavior over the other.
+
+No Blocker or Major findings in the changed surface.
+
+## Load-bearing claims verified against installed source (with mutation reasoning)
+
+- **The declared 422 is what suppresses `HTTPValidationError`.** `openapi/utils.py:510-514` adds the auto `{"$ref": HTTPValidationError}` 422 only when the operation lacks `422`/`4XX`/`default` *and* the route has params or a body. I reproduced both branches in an isolated script: a param-bearing route without a declared 422 regenerates `HTTPValidationError`; with 422 declared it does not. Therefore `test_api_openapi.py:132-134` (`HTTPValidationError`/`ValidationError` absent from `components.schemas`) transitively pins the 422 declaration on *every* param-bearing operation: deleting `responses=ERROR_RESPONSES` from any scoped/list/POST route re-introduces the model and fails the existing test offline. The server side agrees: `errors.py:117-121` renders the envelope, pinned by `test_api_openapi.py:172-183` (would fail if the handler were removed — the default body is `{"detail": [...]}`, a different key set).
+- **`openapi_extra` merge is post-response and works** (`utils.py:526-527`); generated `requestBody.required: true` with content keys exactly `{text/plain, text/markdown}` (observed in the dumped spec; `test_api_openapi.py:137-139`).
+- **Idempotency patch reaches the served spec**, not just the factory: `/openapi.json` is fetched through `httpx.ASGITransport` in the tests, and the dump shows `Idempotency-Key req=True`. Duplicate-POST 200 and fresh 202 are both typed `JobStateRead` (`routers/ingestions.py:42-48`, `test_api_openapi.py:147-148`) — a description-only 200 would fail that assertion.
+- **Bounded pagination is pinned offline for items/search** (`test_api_openapi.py:88-99`); for versions/chunks the bound (`knowledge_items.py:29-30`) is pinned only by the integration tier (`test_api_integration.py:459-467`), which I did not run — dropping `le=100` there would survive offline, be caught in CI.
+- **D7**: no router or `deps.py` request path imports SQLAlchemy/session/provider SDKs for behavior (grep: only `temporalio.client`/`SessionProvider`/`BlobStore` type wiring in `deps.py:15,23,25`). `read_limited_body`/`ensure_accepted_media_type` (`deps.py:96-121`) are the two R16 HTTP-edge mechanics the phase explicitly assigns before the service; the KB-existence check (`deps.py:62`) goes through `KnowledgeBaseService`, not raw SQL; `/ready`'s probe lives in `readiness.py:22-33` and is proven callable without FastAPI (`test_readiness.py:56-65`).
+- **Status-code inventory all observed and envelope-typed**: 201 (`knowledge_bases.py:31-36`), 202/200 duplicate (`ingestions.py:37-77`), 400 blank-key/blank-or-missing + malformed header (`ingestions.py:56-59`, `deps.py:58-61`), 404 unknown base/cross-base/unknown route (`deps.py:63-64`, `test_api_integration.py:303-335`), 409 (`errors.py:54`), 413 streamed-cumulative (`deps.py:96-109`), 415 before any side effect (`deps.py:112-121`), 422, 500 `start_failed`/scrubbed internal (`errors.py:108-115,128-132`), 503 (`health.py:29-32` + `test_readiness.py:68-97`).
+
+## Trace table
+
+| Promise | Enforcing code | Observing test |
+| --- | --- | --- |
+| R10 typed req/resp on every op | `api/models.py:16-193`; `ERROR_RESPONSES` + `responses=ERROR_RESPONSES` (`errors.py:75-84`; `routers/*.py`); `app.openapi()` dump | `test_api_openapi.py:59-110`, `:118-157` |
+| R10 one error shape incl. 422 (client sees server body) | `errors.py:40-43,75,81,100-132`; suppression gate verified at `fastapi/openapi/utils.py:509-514` | `test_api_openapi.py:132-134,153-155,172-197`; `test_api_integration.py:147-152` (`_error_code` on every failure) |
+| R10 discoverable ingestion body + Idempotency-Key | `errors.py:91-97`; `app.py:33-52`; `ingestions.py:34,56-59` | `test_api_openapi.py:136-144`; `test_api_integration.py:303-335` |
+| R10 correct status codes | `ingestions.py:37-77`; `knowledge_bases.py:31-36`; `deps.py:58-64,96-121`; `errors.py:50-55,108-115` | `test_api_integration.py:155-300,588-760`; offline `test_readiness.py:68-97`, `test_api_openapi.py:186-197` |
+| R10 bounded/offset pagination + totals | `knowledge_bases.py:27-28,45-57`; `knowledge_items.py:29-30,33-115`; `search.py:21-22`; page models `models.py:32-36,85-89,117-121,152-156` | `test_api_openapi.py:88-99`; `test_api_integration.py:412-469,472-530` |
+| R10 handlers thin / services own logic (D7) | `routers/*` delegate; `deps.py:96-121`; `readiness.py:22-33`; `knowledge_items/service.py:165-206` (ownership invariant in service) | `test_readiness.py:56-65`; `test_api_integration.py:472-530,669-712` |
+| R1 header→KB context, unknown base = 404 | `deps.py:46-68`; `KnowledgeBaseScope.parse` in `knowledge_items/service.py:70,91,110,181,210`, `retrieval/lexical.py:89`; per-join re-scope `knowledge_items/service.py:227-241`, `lexical.py:107-125` | `test_api_integration.py:303-335,338-409`; offline `test_lexical_search.py:28-31` |
+| R3 span carried, precision never invented | `models.py:124-149,159-186`; `ChunkView`/`_as_view` `service.py:47-59,244-256`; `lexical.py:136-148` (verbatim chunk fields) | `test_api_integration.py:193-200` (explicit `native_* is None` — a fabricated `0` in `_as_view` fails it), `:213-217`, `:219-225` (list and by-id projections must agree) |
+| R6/R5/R16 re-verified on the POST path | `ingestions.py:56-77` + `service.stage_and_start` | `test_api_integration.py:230-262` (200-same-id, 409 different bytes, one item), `:265-300`, `:642-666` |
+
+## Inherited contract limits (not blocking)
+
+- A zero-byte `text/plain` body is **accepted** (202): `contract.normalize_ingestion` (`ingestion/contract.py:103-117`) decodes `b""` to `""` and `ensure_runnable` passes, so the API never refuses empty input; the outcome is decided downstream by phase-02 chunking. R16 only mandates size/content-type refusal, so the phase-03 edge is compliant, but the OpenAPI body schema (`{"type":"string"}`, no `minLength`) mirrors that leniency.
+- `StartFailedError`/scrubbed-500 semantics, the staleness-window duplicate handling and per-base workflow ids are phase-02 service behavior the API only relays (`decision-log.md` 2026-12-09); unchanged here.
+- `ServerErrorMiddleware` sends the scrubbed 500 then re-raises (test at `test_api_integration.py:669-712` documents the wrapper needed to observe it) — framework behavior, inherited.
+- `/health`/`/ready` are intentionally unversioned, matching the plan's Impact list.
