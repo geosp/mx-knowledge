@@ -110,6 +110,53 @@ def test_openapi_documents_every_endpoint_with_typed_models() -> None:
     asyncio.run(run())
 
 
+def _ref_name(response: dict) -> str:
+    schema = response["content"]["application/json"]["schema"]
+    return schema.get("$ref", "").split("/")[-1]
+
+
+def test_ingestion_body_and_error_contract_are_generated() -> None:
+    # M1: a client generated from this spec must be able to perform and type the
+    # real ingestion call and every deliberate failure. Inspecting only path names
+    # (the prior guard) stayed green while the requestBody was missing and the 422
+    # advertised FastAPI's {"detail": ...} shape instead of the returned envelope.
+    async def run() -> None:
+        app = _stub_app()
+        transport = httpx.ASGITransport(app=app)  # type: ignore[arg-type]
+        async with httpx.AsyncClient(transport=transport, base_url="http://api") as client:
+            spec = (await client.get("/openapi.json")).json()
+
+        schemas = spec["components"]["schemas"]
+        assert "ErrorEnvelope" in schemas and "ErrorDetail" in schemas
+        # The default validation model must not survive: every 422 now documents
+        # the one error shape, so a generated client never expects {"detail": ...}.
+        assert "HTTPValidationError" not in schemas
+        assert "ValidationError" not in schemas
+
+        post = spec["paths"]["/v1/ingestions"]["post"]
+        body = post["requestBody"]
+        assert body["required"] is True
+        assert set(body["content"]) == {"text/plain", "text/markdown"}
+
+        # A present-but-blank key is a domain 400, so the wire key stays optional and
+        # requiredness is asserted here instead.
+        key = next(p for p in post["parameters"] if p["name"] == "Idempotency-Key")
+        assert key["required"] is True
+
+        # Duplicate success is a typed job, not a description-only 200.
+        assert _ref_name(post["responses"]["200"]) == "JobStateRead"
+        assert _ref_name(post["responses"]["202"]) == "JobStateRead"
+        for status in ("400", "404", "409", "413", "415", "422", "500", "503"):
+            assert status in post["responses"], f"post missing {status}"
+            assert _ref_name(post["responses"][status]) == "ErrorEnvelope"
+
+        # The one error shape holds on a scoped GET and on the operational /ready too.
+        assert _ref_name(spec["paths"]["/v1/search"]["get"]["responses"]["422"]) == "ErrorEnvelope"
+        assert _ref_name(spec["paths"]["/ready"]["get"]["responses"]["503"]) == "ErrorEnvelope"
+
+    asyncio.run(run())
+
+
 def test_health_is_reachable_without_any_services() -> None:
     async def run() -> None:
         app = _stub_app()

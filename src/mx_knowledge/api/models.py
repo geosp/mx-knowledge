@@ -196,9 +196,28 @@ class HealthRead(BaseModel):
     status: str
 
 
+class ErrorDetail(BaseModel):
+    """The machine code and human message every failure carries (R10 one shape)."""
+
+    code: str
+    message: str
+
+
+class ErrorEnvelope(BaseModel):
+    """``{"error": {"code", "message"}}`` - the single body ``error_response`` renders.
+
+    Declared on every operation's failure responses so a generated client sees the
+    shape the API actually returns, not FastAPI's default ``{"detail": ...}``.
+    """
+
+    error: ErrorDetail
+
+
 __all__ = [
     "ChunkPage",
     "ChunkRead",
+    "ErrorDetail",
+    "ErrorEnvelope",
     "HealthRead",
     "IngestionRead",
     "JobStateRead",

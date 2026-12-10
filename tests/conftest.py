@@ -26,7 +26,8 @@ from alembic.config import Config
 from sqlalchemy import func, select
 from sqlalchemy import update as sa_update
 
-from mx_knowledge.config import get_settings
+from mx_knowledge.activities.ingestion import IngestionActivities
+from mx_knowledge.config import IngestionSettings, get_settings
 from mx_knowledge.persistence.db import SessionProvider, make_engine, make_session_factory
 from mx_knowledge.persistence.models import (
     Artifact,
@@ -39,6 +40,9 @@ from mx_knowledge.persistence.models import (
 )
 from mx_knowledge.persistence.repository import KnowledgeBaseUnitOfWork
 from mx_knowledge.storage.blobstore import BlobRef
+from mx_knowledge.storage.memory import InMemoryBlobStore
+from mx_knowledge.workers.ingestion_worker import activity_defs as activity_defs  # noqa: F401
+from mx_knowledge.workers.ingestion_worker import make_activities
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -192,6 +196,11 @@ async def _counts(provider: SessionProvider, kb: uuid.UUID) -> dict[str, int]:
                 or 0
             )
         return out
+
+
+def default_activities(provider: SessionProvider, store: InMemoryBlobStore) -> IngestionActivities:
+    """The worker's default activity set with test defaults (shared by both suites, N8)."""
+    return make_activities(provider, store, IngestionSettings())
 
 
 class _NoopClient:

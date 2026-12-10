@@ -87,7 +87,11 @@ def test_item_browsing_service_is_kb_scoped(db_url: str, fresh_schema: str) -> N
             )
 
             chunks, ctotal = await svc.list_chunks(
-                knowledge_base_id=kb_a, version_id=a["version"], limit=10, offset=0
+                knowledge_base_id=kb_a,
+                item_id=a["item"],
+                version_id=a["version"],
+                limit=10,
+                offset=0,
             )
             assert chunks is not None and ctotal == 1
             assert chunks[0].knowledge_item_id == a["item"]
@@ -98,7 +102,11 @@ def test_item_browsing_service_is_kb_scoped(db_url: str, fresh_schema: str) -> N
             assert chunks[0].native_unit is None
             assert (
                 await svc.list_chunks(
-                    knowledge_base_id=kb_a, version_id=b["version"], limit=10, offset=0
+                    knowledge_base_id=kb_a,
+                    item_id=a["item"],
+                    version_id=b["version"],
+                    limit=10,
+                    offset=0,
                 )
                 is None
             )
@@ -110,6 +118,45 @@ def test_item_browsing_service_is_kb_scoped(db_url: str, fresh_schema: str) -> N
 
             with pytest.raises(MissingKnowledgeBaseScope):
                 await svc.list_items(knowledge_base_id=None, limit=10, offset=0)
+
+    asyncio.run(run())
+
+
+def test_version_chunk_ownership_is_a_service_rule(db_url: str, fresh_schema: str) -> None:
+    # N2/D7: the version->item relationship is enforced inside the service, so a
+    # same-base version asked for under the WRONG item reads as missing on the service
+    # seam itself (not only when a handler checks it).
+    async def run() -> None:
+        async with _provider(db_url) as provider:
+            kb = await _make_kb(provider)
+            first = await _seed_item(provider, kb, "first item content", "cfg-1")
+            second = await _seed_item(provider, kb, "second item content", "cfg-2")
+            svc = KnowledgeItemService(provider)
+
+            # get_version is a standalone primitive: the version resolves on its own.
+            version = await svc.get_version(knowledge_base_id=kb, version_id=first["version"])
+            assert version is not None and version.knowledge_item_id == first["item"]
+
+            # Right item: chunks are present.
+            ok, ok_total = await svc.list_chunks(
+                knowledge_base_id=kb,
+                item_id=first["item"],
+                version_id=first["version"],
+                limit=10,
+                offset=0,
+            )
+            assert ok is not None and ok_total == 1
+            # Same base, WRONG item: the service enforces the parent relationship.
+            assert (
+                await svc.list_chunks(
+                    knowledge_base_id=kb,
+                    item_id=second["item"],
+                    version_id=first["version"],
+                    limit=10,
+                    offset=0,
+                )
+                is None
+            )
 
     asyncio.run(run())
 

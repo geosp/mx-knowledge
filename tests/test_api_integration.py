@@ -23,9 +23,10 @@ from sqlalchemy import func, select
 from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import Worker
 
-from conftest import _make_kb, _NoopClient, _provider
+from conftest import _make_kb, _NoopClient, _provider, activity_defs, default_activities
 from mx_knowledge.activities.ingestion import IngestionActivities
 from mx_knowledge.api.app import create_app
+from mx_knowledge.api.deps import get_items_service
 from mx_knowledge.config import (
     DatabaseSettings,
     IngestionSettings,
@@ -33,10 +34,11 @@ from mx_knowledge.config import (
     Settings,
     TemporalSettings,
 )
+from mx_knowledge.knowledge_items.service import KnowledgeItemService
 from mx_knowledge.persistence.db import SessionProvider
 from mx_knowledge.persistence.models import IngestionJob
 from mx_knowledge.storage.memory import InMemoryBlobStore
-from mx_knowledge.workers.ingestion_worker import WORKFLOWS, make_activities
+from mx_knowledge.workers.ingestion_worker import WORKFLOWS
 
 pytestmark = pytest.mark.integration
 
@@ -47,18 +49,6 @@ class _Ctx:
     provider: SessionProvider
 
 
-def _default_activities(provider: SessionProvider, store: InMemoryBlobStore) -> IngestionActivities:
-    return make_activities(provider, store, IngestionSettings())
-
-
-def _activity_defs(activities: IngestionActivities) -> list[Any]:
-    return [
-        activities.register_artifact,
-        activities.create_version_and_chunks,
-        activities.finalize_failure,
-    ]
-
-
 @contextlib.asynccontextmanager
 async def _api(
     db_url: str,
@@ -66,7 +56,7 @@ async def _api(
     max_body_bytes: int = 10 * 1024 * 1024,
     build_activities: Callable[
         [SessionProvider, InMemoryBlobStore], IngestionActivities
-    ] = _default_activities,
+    ] = default_activities,
 ) -> AsyncIterator[_Ctx]:
     """App + spine in one loop; the Temporal client is injected (no lifespan needed)."""
     async with _provider(db_url) as provider:
@@ -81,7 +71,7 @@ async def _api(
                 env.client,
                 task_queue=f"{queue_prefix}-ingestion",
                 workflows=WORKFLOWS,
-                activities=_activity_defs(activities),
+                activities=activity_defs(activities),
             )
             settings = Settings(
                 database=DatabaseSettings(),
@@ -203,8 +193,11 @@ def test_full_slice_import_browse_search_over_http(db_url: str, fresh_schema: st
             chunk = chunks.json()["items"][0]
             assert chunk["text"] == payload
             assert (chunk["start_offset"], chunk["end_offset"]) == (0, len(payload))
-            # R3: nothing beyond what the import supplied.
+            # R3: no native precision was supplied, so all three native fields are absent.
+            # A fabricated 0 offset in the projection would pass a native_unit-only check.
             assert chunk["native_unit"] is None
+            assert chunk["native_start"] is None
+            assert chunk["native_end"] is None
 
             # R15 via the concrete search service consumed through the API (task 2.2):
             # ranked hits carrying text + item/version ids + the source span.
@@ -217,12 +210,19 @@ def test_full_slice_import_browse_search_over_http(db_url: str, fresh_schema: st
             assert hit["knowledge_item_id"] == item_id
             assert hit["content_version_id"] == version["id"]
             assert term in hit["text"]
-            assert hit["start_offset"] <= hit["end_offset"]
+            # The hit's span is the same genuine whole-document span, never fabricated.
+            assert (hit["start_offset"], hit["end_offset"]) == (0, len(payload))
+            assert hit["native_unit"] is None
+            assert hit["native_start"] is None
+            assert hit["native_end"] is None
 
-            # The chunk is also retrievable by id with its span (evidence loop).
+            # The chunk is also retrievable by id with its span (evidence loop). The
+            # by-id projection must agree with the list projection field-for-field, so
+            # dropping/altering any span or native field on one path would fail here.
             by_id = await ctx.client.get(f"/v1/chunks/{chunk['id']}", headers=_kb_header(kb))
             assert by_id.status_code == 200
-            assert by_id.json()["text"] == payload
+            by_id_body = by_id.json()
+            assert by_id_body == chunk
 
     asyncio.run(run())
 
@@ -449,6 +449,84 @@ def test_pagination_is_bounded_and_paged(db_url: str, fresh_schema: str) -> None
             )
             assert negative.status_code == 422
 
+            # N3: the same bound applies on every list/search collection, not just items.
+            item_id = page1["items"][0]["id"]
+            versions_url = f"/v1/knowledge-items/{item_id}/versions"
+            version_id = (await ctx.client.get(versions_url, headers=_kb_header(kb))).json()[
+                "items"
+            ][0]["id"]
+            chunks_url = f"/v1/knowledge-items/{item_id}/versions/{version_id}/chunks"
+            for url, params in (
+                (versions_url, {"limit": 5000}),
+                (versions_url, {"offset": -1}),
+                (chunks_url, {"limit": 5000}),
+                (chunks_url, {"offset": -1}),
+                ("/v1/search", {"q": "probe", "limit": 5000}),
+            ):
+                bounded = await ctx.client.get(url, params=params, headers=_kb_header(kb))
+                assert bounded.status_code == 422, (url, params, bounded.status_code)
+
+    asyncio.run(run())
+
+
+def test_wrong_item_version_is_not_found_over_http(db_url: str, fresh_schema: str) -> None:
+    # N2/N3 through HTTP: a real version asked for under a DIFFERENT item is 404, and
+    # a nested chunk collection pages disjointly and exhausts (bounds + offsets matter).
+    long_a = " ".join(f"alpha{i} photosynthesis{i}" for i in range(600))  # > one chunk
+    long_b = " ".join(f"beta{i} chlorophyll{i}" for i in range(3))  # one short item
+
+    async def run() -> None:
+        async with _api(db_url) as ctx:
+            kb = await _create_base(ctx.client, "wrong-item")
+            job_a = (await _post_ingestion(ctx.client, kb, key="wa", data=long_a.encode())).json()
+            job_b = (await _post_ingestion(ctx.client, kb, key="wb", data=long_b.encode())).json()
+            await _wait_state(ctx.client, kb, job_a["id"])
+            await _wait_state(ctx.client, kb, job_b["id"])
+            item_a = (
+                await ctx.client.get(f"/v1/ingestions/{job_a['id']}", headers=_kb_header(kb))
+            ).json()["knowledge_item_id"]
+            item_b = (
+                await ctx.client.get(f"/v1/ingestions/{job_b['id']}", headers=_kb_header(kb))
+            ).json()["knowledge_item_id"]
+            version_a = (
+                await ctx.client.get(
+                    f"/v1/knowledge-items/{item_a}/versions", headers=_kb_header(kb)
+                )
+            ).json()["items"][0]["id"]
+
+            # A's version under B's item path is not-found (ownership enforced in the service).
+            wrong = await ctx.client.get(
+                f"/v1/knowledge-items/{item_b}/versions/{version_a}/chunks",
+                headers=_kb_header(kb),
+            )
+            assert wrong.status_code == 404, wrong.text
+            # A's own version pages disjointly and exhausts at offset == total.
+            chunks_url = f"/v1/knowledge-items/{item_a}/versions/{version_a}/chunks"
+            seen: list[str] = []
+            offset = 0
+            total = None
+            while True:
+                page = (
+                    await ctx.client.get(
+                        chunks_url, params={"limit": 1, "offset": offset}, headers=_kb_header(kb)
+                    )
+                ).json()
+                total = page["total"]
+                ids = [c["id"] for c in page["items"]]
+                if not ids:
+                    break
+                assert offset < total, "returned a page at/after total"
+                seen.extend(ids)
+                offset += 1
+            assert total is not None and len(seen) == total == len(set(seen))  # disjoint + complete
+            # offset == total is a valid empty page, never an error.
+            exhausted = (
+                await ctx.client.get(
+                    chunks_url, params={"limit": 1, "offset": total}, headers=_kb_header(kb)
+                )
+            ).json()
+            assert exhausted["items"] == [] and exhausted["total"] == total
+
     asyncio.run(run())
 
 
@@ -557,6 +635,79 @@ def test_failed_start_error_text_is_scrubbed_in_the_status_read(
                 leaked = json.dumps(body).lower()
                 for secret in ("8333", "s3:", "endpoint", "mx-knowledge", "traceback"):
                     assert secret not in leaked, f"status read leaked {secret!r}: {body}"
+
+    asyncio.run(run())
+
+
+def test_streamed_frames_are_counted_cumulatively(db_url: str, fresh_schema: str) -> None:
+    # N11: the size cap is on the TOTAL streamed body, not per ASGI frame. Two 40-byte
+    # frames against a 64-byte cap must 413 with nothing staged; a byte counter that
+    # reset per frame would let each frame pass and accept the 80-byte body.
+    async def _two_frames() -> AsyncIterator[bytes]:
+        yield b"x" * 40
+        yield b"y" * 40
+
+    async def run() -> None:
+        async with _api(db_url, max_body_bytes=64) as ctx:
+            kb = await _create_base(ctx.client, "framed")
+            response = await ctx.client.post(
+                "/v1/ingestions",
+                headers={
+                    **_kb_header(kb),
+                    "Idempotency-Key": "framed",
+                    "Content-Type": "text/plain",
+                },
+                content=_two_frames(),
+            )
+            assert response.status_code == 413, response.text
+            assert _error_code(response) == "payload_too_large"
+            assert await _job_count(ctx.provider, kb) == 0
+
+    asyncio.run(run())
+
+
+def test_unexpected_service_failure_returns_a_scrubbed_500(db_url: str, fresh_schema: str) -> None:
+    # N5: an unexpected (unmapped) exception in an application service must still
+    # render the one scrubbed 500 envelope - not FastAPI's default detail body and
+    # never the exception text (request payloads and infra coordinates are untrusted).
+    # The catch-all handler runs in Starlette's ServerErrorMiddleware, which sends the
+    # response THEN re-raises it; ASGITransport would surface the raise instead of the
+    # body, so wrap the app to swallow the post-response re-raise (same loop, asyncpg ok).
+    def _boom() -> KnowledgeItemService:
+        raise RuntimeError("connection pool exhausted for postgres://u@db-host:5432/mxk")
+
+    async def run() -> None:
+        async with _provider(db_url) as provider:
+            settings = Settings(
+                database=DatabaseSettings(),
+                object_store=ObjectStoreSettings(),
+                temporal=TemporalSettings(),
+                ingestion=IngestionSettings(),
+            )
+            app = create_app(
+                settings=settings,
+                db=provider,
+                store=InMemoryBlobStore(),
+                temporal_client=_NoopClient(),  # type: ignore[arg-type]
+            )
+            app.dependency_overrides[get_items_service] = _boom
+
+            async def swallow(scope: Any, receive: Any, send: Any) -> None:
+                # ServerErrorMiddleware already emitted the scrubbed 500, then re-raised.
+                with contextlib.suppress(Exception):
+                    await app(scope, receive, send)
+
+            transport = httpx.ASGITransport(app=swallow)
+            async with httpx.AsyncClient(transport=transport, base_url="http://api") as client:
+                kb = await _create_base(client, "boom")
+                response = await client.get("/v1/knowledge-items", headers=_kb_header(kb))
+                assert response.status_code == 500, response.text
+                assert set(response.json()) == {"error"}
+                assert set(response.json()["error"]) == {"code", "message"}
+                assert response.json()["error"]["code"] == "internal_error"
+                leaked = json.dumps(response.json()).lower()
+                for secret in ("5432", "db-host", "postgres", "pool", "traceback", "mxk"):
+                    assert secret not in leaked, f"500 leaked {secret!r}: {leaked}"
 
     asyncio.run(run())
 

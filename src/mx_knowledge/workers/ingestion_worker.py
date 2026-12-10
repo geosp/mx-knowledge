@@ -9,6 +9,7 @@ activity code exists (Phase 02 rollout).
 from __future__ import annotations
 
 import asyncio
+from typing import Any
 
 from temporalio.client import Client
 from temporalio.worker import Worker
@@ -38,6 +39,19 @@ def make_activities(
     )
 
 
+def activity_defs(activities: IngestionActivities) -> list[Any]:
+    """The worker's activity set - the single source of truth (test and prod share it).
+
+    Kept here (not copied into tests) so adding/renaming an activity can never leave
+    one suite green while another runs a different set (P03-R5-N8).
+    """
+    return [
+        activities.register_artifact,
+        activities.create_version_and_chunks,
+        activities.finalize_failure,
+    ]
+
+
 async def build_worker(client: Client, settings: Settings) -> Worker:
     db = SessionProvider.from_url(settings.database.url())
     store = S3BlobStore.from_settings(settings.object_store)
@@ -46,11 +60,7 @@ async def build_worker(client: Client, settings: Settings) -> Worker:
         client,
         task_queue=ingest_queue(settings.temporal.queue_prefix),
         workflows=WORKFLOWS,
-        activities=[
-            activities.register_artifact,
-            activities.create_version_and_chunks,
-            activities.finalize_failure,
-        ],
+        activities=activity_defs(activities),
     )
 
 
@@ -70,4 +80,12 @@ if __name__ == "__main__":  # pragma: no cover - process entrypoint
     main()
 
 
-__all__ = ["WORKFLOWS", "build_worker", "ingest_queue", "main", "make_activities", "run_worker"]
+__all__ = [
+    "WORKFLOWS",
+    "activity_defs",
+    "build_worker",
+    "ingest_queue",
+    "main",
+    "make_activities",
+    "run_worker",
+]

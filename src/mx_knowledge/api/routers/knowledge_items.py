@@ -13,7 +13,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Query
 
 from mx_knowledge.api.deps import KnowledgeBaseId, get_items_service
-from mx_knowledge.api.errors import ApiError
+from mx_knowledge.api.errors import ERROR_RESPONSES, ApiError
 from mx_knowledge.api.models import (
     ChunkPage,
     ChunkRead,
@@ -30,7 +30,7 @@ LimitParam = Annotated[int, Query(ge=1, le=100)]
 OffsetParam = Annotated[int, Query(ge=0)]
 
 
-@router.get("/knowledge-items", response_model=KnowledgeItemPage)
+@router.get("/knowledge-items", response_model=KnowledgeItemPage, responses=ERROR_RESPONSES)
 async def list_items(
     knowledge_base_id: KnowledgeBaseId,
     service: Annotated[KnowledgeItemService, Depends(get_items_service)],
@@ -48,7 +48,9 @@ async def list_items(
     )
 
 
-@router.get("/knowledge-items/{item_id}", response_model=KnowledgeItemRead)
+@router.get(
+    "/knowledge-items/{item_id}", response_model=KnowledgeItemRead, responses=ERROR_RESPONSES
+)
 async def get_item(
     item_id: uuid.UUID,
     knowledge_base_id: KnowledgeBaseId,
@@ -60,7 +62,11 @@ async def get_item(
     return KnowledgeItemRead.from_orm_model(item)
 
 
-@router.get("/knowledge-items/{item_id}/versions", response_model=VersionPage)
+@router.get(
+    "/knowledge-items/{item_id}/versions",
+    response_model=VersionPage,
+    responses=ERROR_RESPONSES,
+)
 async def list_versions(
     item_id: uuid.UUID,
     knowledge_base_id: KnowledgeBaseId,
@@ -79,7 +85,11 @@ async def list_versions(
     )
 
 
-@router.get("/knowledge-items/{item_id}/versions/{version_id}/chunks", response_model=ChunkPage)
+@router.get(
+    "/knowledge-items/{item_id}/versions/{version_id}/chunks",
+    response_model=ChunkPage,
+    responses=ERROR_RESPONSES,
+)
 async def list_version_chunks(
     item_id: uuid.UUID,
     version_id: uuid.UUID,
@@ -88,14 +98,16 @@ async def list_version_chunks(
     limit: LimitParam = 20,
     offset: OffsetParam = 0,
 ) -> ChunkPage:
-    # The version must belong to BOTH this base (service scope) and this item.
-    version = await service.get_version(knowledge_base_id=knowledge_base_id, version_id=version_id)
-    if version is None or version.knowledge_item_id != item_id:
-        raise ApiError(404, "not_found", "content version not found under this item")
+    # The version must belong to BOTH this base and this item; that ownership rule
+    # is enforced inside the service (D7), so the handler only maps "missing" to 404.
     result = await service.list_chunks(
-        knowledge_base_id=knowledge_base_id, version_id=version_id, limit=limit, offset=offset
+        knowledge_base_id=knowledge_base_id,
+        item_id=item_id,
+        version_id=version_id,
+        limit=limit,
+        offset=offset,
     )
-    if result is None:  # pragma: no cover - existence established above
+    if result is None:
         raise ApiError(404, "not_found", "content version not found under this item")
     views, total = result
     return ChunkPage(
@@ -103,7 +115,7 @@ async def list_version_chunks(
     )
 
 
-@router.get("/chunks/{chunk_id}", response_model=ChunkRead)
+@router.get("/chunks/{chunk_id}", response_model=ChunkRead, responses=ERROR_RESPONSES)
 async def get_chunk(
     chunk_id: uuid.UUID,
     knowledge_base_id: KnowledgeBaseId,

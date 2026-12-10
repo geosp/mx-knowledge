@@ -25,7 +25,7 @@ from mx_knowledge.api.deps import (
     get_state,
     read_limited_body,
 )
-from mx_knowledge.api.errors import ApiError
+from mx_knowledge.api.errors import ERROR_RESPONSES, INGESTION_BODY, ApiError
 from mx_knowledge.api.models import IngestionRead, JobStateRead
 from mx_knowledge.ingestion.service import IngestionService
 
@@ -38,9 +38,13 @@ IdempotencyKey = Annotated[str | None, Header(alias="Idempotency-Key")]
     "",
     response_model=JobStateRead,
     status_code=202,
+    openapi_extra=INGESTION_BODY,
     responses={
-        200: {"description": "duplicate submission: the existing job is returned (R6)"},
-        400: {"description": "missing or blank Idempotency-Key header (R10 one error shape)"},
+        **ERROR_RESPONSES,
+        200: {
+            "model": JobStateRead,
+            "description": "duplicate submission: the existing job is returned (R6)",
+        },
     },
 )
 async def create_ingestion(
@@ -73,7 +77,7 @@ async def create_ingestion(
     return JSONResponse(status_code=status_code, content=body.model_dump(mode="json"))
 
 
-@router.get("/{job_id}", response_model=IngestionRead)
+@router.get("/{job_id}", response_model=IngestionRead, responses=ERROR_RESPONSES)
 async def get_ingestion(
     job_id: uuid.UUID,
     knowledge_base_id: KnowledgeBaseId,
@@ -85,7 +89,7 @@ async def get_ingestion(
     return IngestionRead.from_job(job)
 
 
-@router.post("/{job_id}/cancel", response_model=JobStateRead)
+@router.post("/{job_id}/cancel", response_model=JobStateRead, responses=ERROR_RESPONSES)
 async def cancel_ingestion(
     job_id: uuid.UUID,
     knowledge_base_id: KnowledgeBaseId,

@@ -92,6 +92,32 @@ def test_versions_without_a_ready_job_return_no_hits(db_url: str, fresh_schema: 
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("state", ["queued", "processing", "failed", "cancelled"])
+def test_every_non_ready_job_state_is_not_searchable(
+    db_url: str, fresh_schema: str, state: str
+) -> None:
+    # N10: the ready-only SQL predicate must exclude EVERY non-ready state, not just
+    # the `processing` case the other fixture covers. A predicate that slipped to
+    # include failed/cancelled/queued versions would turn one of these into a hit.
+    async def run() -> None:
+        async with _provider(db_url) as provider:
+            kb = await _make_kb(provider)
+            ready = await _seed_searchable_item(
+                provider, kb, "harbor currents chart alpha", "cfg-r", job_state="ready"
+            )
+            gated = await _seed_searchable_item(
+                provider, kb, "harbor currents chart beta", "cfg-g", job_state=state
+            )
+            svc = LexicalSearchService(provider)
+
+            hits = await svc.search(knowledge_base_id=kb, query="harbor currents chart", limit=10)
+            # The query matches both rows (shared terms); only the ready one appears.
+            assert [h.chunk_id for h in hits] == [ready["chunk"]]
+            assert gated["chunk"] not in {h.chunk_id for h in hits}
+
+    asyncio.run(run())
+
+
 def test_results_are_bounded_and_stably_ordered(db_url: str, fresh_schema: str) -> None:
     async def run() -> None:
         async with _provider(db_url) as provider:

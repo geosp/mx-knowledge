@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from typing import Any
 
 from fastapi import FastAPI
 from temporalio.client import Client
@@ -27,6 +28,28 @@ from mx_knowledge.config import Settings, get_settings
 from mx_knowledge.persistence.db import SessionProvider
 from mx_knowledge.storage.blobstore import BlobStore
 from mx_knowledge.storage.s3 import S3BlobStore
+
+
+def _mark_idempotency_key_required(app: FastAPI) -> None:
+    """Tell OpenAPI the ingestion Idempotency-Key is required.
+
+    FastAPI can only mark a header required when the handler makes it a required
+    parameter, which would 422 a *present-but-blank* key. The handler instead
+    rejects missing-or-blank with a domain 400 (one error shape), so the wire
+    parameter is optional and requiredness is asserted on the generated schema.
+    """
+    original = app.openapi
+
+    def openapi() -> dict[str, Any]:
+        schema: dict[str, Any] = original()
+        operation: dict[str, Any] = schema["paths"]["/v1/ingestions"]["post"]
+        parameter: dict[str, Any]
+        for parameter in operation.get("parameters", []):
+            if parameter.get("name") == "Idempotency-Key":
+                parameter["required"] = True
+        return schema
+
+    app.openapi = openapi  # type: ignore[method-assign]
 
 
 def create_app(
@@ -71,6 +94,7 @@ def create_app(
     app.include_router(ingestions.router)
     app.include_router(knowledge_items.router)
     app.include_router(search.router)
+    _mark_idempotency_key_required(app)
     return app
 
 

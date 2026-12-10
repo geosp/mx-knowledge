@@ -7,13 +7,14 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Query
 
 from mx_knowledge.api.deps import KnowledgeBaseId, get_search_service
+from mx_knowledge.api.errors import ERROR_RESPONSES
 from mx_knowledge.api.models import SearchResponse, SearchResult
 from mx_knowledge.retrieval.lexical import LexicalSearchService
 
 router = APIRouter(prefix="/v1", tags=["search"])
 
 
-@router.get("/search", response_model=SearchResponse)
+@router.get("/search", response_model=SearchResponse, responses=ERROR_RESPONSES)
 async def search(
     knowledge_base_id: KnowledgeBaseId,
     service: Annotated[LexicalSearchService, Depends(get_search_service)],

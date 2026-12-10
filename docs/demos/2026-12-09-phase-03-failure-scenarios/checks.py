@@ -145,34 +145,59 @@ def check_kb_isolation() -> bool:
     return bool(ok)
 
 
-def check_cancellation() -> bool:
-    kb = new_base("cancel")
-    payload = ("cancellation probe line " * 2000).encode()  # a little body to race against
-    status, job_id = submit(kb, "cancel-key", payload)
-    if status != 202 or not job_id:
-        print(f"    submission failed: {status}")
-        return False
-    cancel_status, cancel_body = call("POST", f"/v1/ingestions/{job_id}/cancel", kb=kb)
-    reported = cancel_body.get("state")
-    print(f"    POST cancel -> {cancel_status}, reported state={reported}")
-    ok = cancel_status == 200 and reported in {"queued", "processing", "cancelled", "ready"}
-    if reported is None:
-        return False
+def _poll_until(kb: str, job_id: str, states: set[str], timeout_s: float = 15) -> str:
+    """Poll the status read until the job is in ``states`` or the window closes."""
+    deadline = time.time() + timeout_s
+    state = ""
+    while time.time() < deadline:
+        status, body = call("GET", f"/v1/ingestions/{job_id}", kb=kb)
+        assert status == 200, (status, body)
+        state = body["state"]
+        if state in states:
+            return state
+        time.sleep(0.15)
+    return state
 
-    # The job must SETTLE (R8): whatever the API reported must match, or the run
-    # completed under the race; either way a nonterminal/unknown state is a regression.
-    final = wait_settled(kb, job_id)
-    ok &= final in {"cancelled", "ready"}
-    ok &= (final == "cancelled") == (reported == "cancelled")
-    status, items = call("GET", "/v1/knowledge-items", kb=kb)
-    if final == "cancelled":
-        # Cancelled before content committed: nothing searchable was published.
-        ok &= items.get("total", 1) == 0
-        print(f"    settled cancelled with no published item (final={final})")
-    else:
-        ok &= items.get("total") == 1
-        print(f"    settled ready before the cancel landed (final={final})")
-    return bool(ok)
+
+def check_cancellation() -> bool:
+    # N6: a cancellation demo that merely reports a state and accepts a later
+    # completion would PASS even if cancel were a pure no-op (the job still reaches
+    # ready). Require cancellation to actually LAND: submit a body big enough that
+    # processing outlives the cancel request, cancel while processing, and demand a
+    # ``cancelled`` settle with nothing published. A genuine completion race is a
+    # reason to RETRY, not to pass; if no attempt ever cancels, that is a regression.
+    kb = new_base("cancel")
+    payload = ("cancellation probe line " * 20000).encode()  # a big body to widen the window
+    attempts = 8
+    for attempt in range(attempts):
+        status, job_id = submit(kb, f"cancel-key-{attempt}", payload)
+        if status not in {200, 202} or not job_id:
+            print(f"    submission failed: {status}")
+            return False
+        # Race a live run: wait until it is processing (or it settles, which is the race).
+        _poll_until(kb, job_id, {"processing", "ready", "failed", "cancelled"})
+        cancel_status, cancel_body = call("POST", f"/v1/ingestions/{job_id}/cancel", kb=kb)
+        reported = cancel_body.get("state")
+        final = wait_settled(kb, job_id)
+        print(f"    attempt {attempt}: cancel {cancel_status} reported={reported} final={final}")
+        if final == "cancelled":
+            ok = (
+                cancel_status == 200
+                and reported == "cancelled"  # the API reports the state it committed
+                and set(cancel_body) == {"id", "state"}
+            )
+            # R8: cancelled before content committed -> nothing searchable was published.
+            status, items = call("GET", "/v1/knowledge-items", kb=kb)
+            ok &= items.get("total", 1) == 0
+            print(f"    cancellation landed: cancelled, {items.get('total')} item(s) published")
+            return bool(ok)
+        if final == "failed":
+            print(f"    FAIL: attempt {attempt} settled failed (expected cancel or completion race)")
+            return False
+        # final == ready: the run completed before the cancel landed - a legitimate
+        # race for THIS attempt; retry so a working cancellation can still be proven.
+    print(f"    FAIL: no cancellation landed across {attempts} attempts (cancellation is not taking effect)")
+    return False
 
 
 def main() -> int:

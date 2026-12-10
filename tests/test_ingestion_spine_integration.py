@@ -24,9 +24,8 @@ from temporalio.exceptions import ApplicationError
 from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import Replayer, Worker
 
-from conftest import _counts, _make_kb, _NoopClient, _provider
+from conftest import _counts, _make_kb, _NoopClient, _provider, activity_defs, default_activities
 from mx_knowledge.activities.ingestion import IngestionActivities
-from mx_knowledge.config import IngestionSettings
 from mx_knowledge.ingestion.contract import (
     ReservedProviderError,
     UnsupportedContentType,
@@ -48,7 +47,7 @@ from mx_knowledge.persistence.models import (
 from mx_knowledge.persistence.repository import KnowledgeBaseUnitOfWork
 from mx_knowledge.storage.blobstore import UnavailableError
 from mx_knowledge.storage.memory import InMemoryBlobStore
-from mx_knowledge.workers.ingestion_worker import WORKFLOWS, make_activities
+from mx_knowledge.workers.ingestion_worker import WORKFLOWS
 from mx_knowledge.workflows.ingestion import IngestionWorkflow
 
 pytestmark = pytest.mark.integration
@@ -64,24 +63,12 @@ class _Ctx:
     client: Any
 
 
-def _default_activities(provider: SessionProvider, store: InMemoryBlobStore) -> IngestionActivities:
-    return make_activities(provider, store, IngestionSettings())
-
-
-def _activity_defs(activities: IngestionActivities) -> list[Any]:
-    return [
-        activities.register_artifact,
-        activities.create_version_and_chunks,
-        activities.finalize_failure,
-    ]
-
-
 @contextlib.asynccontextmanager
 async def _spine(
     db_url: str,
     build_activities: Callable[
         [SessionProvider, InMemoryBlobStore], IngestionActivities
-    ] = _default_activities,
+    ] = default_activities,
     accepted_content_types: list[str] | None = None,
 ) -> AsyncIterator[_Ctx]:
     async with _provider(db_url) as provider:
@@ -94,7 +81,7 @@ async def _spine(
                 env.client,
                 task_queue=queue,
                 workflows=WORKFLOWS,
-                activities=_activity_defs(activities),
+                activities=activity_defs(activities),
             )
             async with worker:
                 service = IngestionService(
@@ -339,7 +326,7 @@ def test_activity_failure_message_carries_no_payload(db_url: str, fresh_schema: 
                 data=b"payload whose bytes must stay out of history",
                 content_type="text/plain",
             )
-            activities = _default_activities(provider, store)
+            activities = default_activities(provider, store)
             with pytest.raises(ApplicationError) as excinfo:
                 await activities.register_artifact(str(kb), str(outcome.job_id))
             err = excinfo.value
@@ -387,7 +374,7 @@ def test_single_retriable_activity_error_leaves_job_processing(
                 data=b"single retriable error content",
                 content_type="text/plain",
             )
-            activities = _default_activities(provider, store)
+            activities = default_activities(provider, store)
             with pytest.raises(ApplicationError) as excinfo:
                 await activities.register_artifact(str(kb), str(outcome.job_id))
             err = excinfo.value
@@ -451,7 +438,7 @@ def test_duplicate_chunk_execution_after_commit_adds_no_duplicates(
                 await uow.commit()
                 job_id = job.id
 
-            activities = _default_activities(ctx.provider, ctx.store)
+            activities = default_activities(ctx.provider, ctx.store)
             await activities.create_version_and_chunks(str(kb), str(job_id))
 
             after = await _counts(ctx.provider, kb)
@@ -768,7 +755,7 @@ def test_finalize_settles_a_processing_job_to_failed(db_url: str, fresh_schema: 
                 )
                 await session.commit()
 
-            activities = _default_activities(provider, store)
+            activities = default_activities(provider, store)
             await activities.finalize_failure(str(kb), str(outcome.job_id))
 
             assert await _job_state(provider, kb, "fin-1") == "failed"
@@ -830,7 +817,7 @@ def test_store_stat_failure_converges_on_retry(db_url: str, fresh_schema: str) -
                     env.client,
                     task_queue=queue,
                     workflows=WORKFLOWS,
-                    activities=_activity_defs(activities),
+                    activities=activity_defs(activities),
                 )
                 async with worker:
                     service = IngestionService(
@@ -931,7 +918,7 @@ def test_register_recovers_a_failed_row_to_processing(db_url: str, fresh_schema:
                 )
             assert await _job_state(provider, kb, "recover") == "failed"
 
-            activities = _default_activities(provider, store)
+            activities = default_activities(provider, store)
             await activities.register_artifact(str(kb), str(excinfo.value.job_id))
 
             # The activity's CAS moved the real failed row, and the staged artifact

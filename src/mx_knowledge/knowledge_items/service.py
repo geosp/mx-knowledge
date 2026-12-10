@@ -156,6 +156,7 @@ class KnowledgeItemService:
     async def get_version(
         self, *, knowledge_base_id: uuid.UUID | str | None, version_id: uuid.UUID
     ) -> ContentVersion | None:
+        """One content version in this base, or ``None``. A standalone browse primitive (D7)."""
         scope = KnowledgeBaseScope.parse(knowledge_base_id)
         async with self._db.session() as session:
             uow = KnowledgeBaseUnitOfWork.open(session, scope.knowledge_base_id)
@@ -165,15 +166,23 @@ class KnowledgeItemService:
         self,
         *,
         knowledge_base_id: uuid.UUID | str | None,
+        item_id: uuid.UUID,
         version_id: uuid.UUID,
         limit: int,
         offset: int,
     ) -> tuple[list[ChunkView], int] | None:
-        """One page of the version's chunks and the total, or ``None`` if no such version."""
+        """One page of ``version_id``'s chunks and the total, or ``None``.
+
+        The version must belong to this base AND to ``item_id`` (D7): this ownership
+        rule is a service invariant, so a caller on any entry point enforces the same
+        parent relationship as the HTTP route rather than relying on it being checked
+        in a handler.
+        """
         scope = KnowledgeBaseScope.parse(knowledge_base_id)
         async with self._db.session() as session:
             uow = KnowledgeBaseUnitOfWork.open(session, scope.knowledge_base_id)
-            if await uow.get(ContentVersion, version_id) is None:
+            version = await uow.get(ContentVersion, version_id)
+            if version is None or version.knowledge_item_id != item_id:
                 return None
             total = await session.scalar(
                 select(func.count())
