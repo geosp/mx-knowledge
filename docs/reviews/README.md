@@ -12,7 +12,7 @@ The review skills don't read this section themselves. Whoever coordinates a revi
 For a project with one maintainer, the default:
 
 - **Design review, round 1:** all three lenses (fresh reader, codebase fit, zoom out), one at a time.
-- **Later design rounds:** only when a Blocker or Major is still open, and only with the lens that raised it. Nits never trigger a round.
+- **Later design rounds:** only when a Blocker or Major is still open, and only with the lens that raised it. Minors and Nits never trigger a round.
 - **Implementation review:** the contract lens only.
 - **More lenses:** only when the owner asks for them for a given round, recorded in the plan's `reviews.md`.
 - **A requirement changed during implementation:** add a line to the plan's decision log and re-check that requirement with one lens. It does not reopen a full design round.
@@ -28,8 +28,8 @@ For a project with one maintainer, the default:
 4. **Saved reports, one record.** Each reviewer's report is copied by tool, never re-typed: on Claude Code with `plan-tool.py save-report` (see the `design-review` skill), otherwise with `cp` from the file the reviewer wrote. Raw reports go to `docs/reviews/<plan-folder>/raw/<review>-<round>-<lens>.md`, for example `raw/design-review-01-fresh-reader.md`. The plan's `reviews.md` is the only round summary: its entry names the commit, the reviewers and the findings.
 5. **Verdict.**
    - **FAIL** if any Blocker is open or any reviewer did not complete.
-   - Every Major is fixed or contested with evidence before a PASS.
-   - Nits do not block.
+   - Every Major is fixed, contested with evidence, or accepted or deferred by the owner before a PASS.
+   - Minors and Nits do not block.
 6. **No fixing by reviewers.** Reviewers never change the work. The coordinator applies fixes, then starts fresh reviewers for the re-check the profile calls for.
 7. **One subagent at a time.** See the token budget below.
 8. **No private data.** Reviewers, reports and PR descriptions never quote secrets or data the project keeps out of Git. Describe inputs instead.
